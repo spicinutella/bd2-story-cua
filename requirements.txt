@@ -1,0 +1,9 @@
+# Core dependencies for BD2 Story CUA
+# Note: If you run with MFABD2's embedded Python (`~/Applications/MFABD2/python/bin/python3`),
+# MaaFramework (`maafw`) is already preinstalled there; otherwise install `maafw` below.
+requests>=2.31.0
+Pillow>=10.0.0
+numpy>=1.24.0
+
+# Optional when NOT reusing MFABD2's embedded Python runtime:
+# maafw>=4.0.0

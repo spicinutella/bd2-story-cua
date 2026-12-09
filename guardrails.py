@@ -1,0 +1,366 @@
+"""
+guardrails.py — 防卡死护栏、可视化落点标注、求助包导出与 macOS 人工接管提醒。
+
+职责：
+1. 计算相邻帧的 64x36 灰度均方误差（MSE），识别画面是否停滞；
+2. 追踪近期点击坐标，防止模型反复点同一无效位置陷入死循环；
+3. 每步输出带准星标注的调试图（本地红色准星、DeepSeek 专家蓝色准星）及 trace.jsonl；
+4. 触发人工接管时保存 `runs/latest_help.png` 与 `runs/latest_help.json`，并弹 macOS 系统通知与提示音。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from typing import Deque, Optional, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from config import ActionDecision, CUAConfig
+from controller import norm_to_pixel
+
+
+def compute_frame_mse(img_a: Image.Image, img_b: Image.Image) -> float:
+    """
+    将两张图像缩放到 64x36 灰度图后计算均方误差（MSE）。
+    值越小表示两帧画面越接近；完全静止的画面 MSE 通常接近 0~5。
+    """
+    size = (64, 36)
+    arr_a = np.asarray(img_a.convert("L").resize(size, Image.Resampling.BILINEAR), dtype=np.float32)
+    arr_b = np.asarray(img_b.convert("L").resize(size, Image.Resampling.BILINEAR), dtype=np.float32)
+    return float(np.mean((arr_a - arr_b) ** 2))
+
+
+def detect_puzzle_feedback_bubble(
+    before_img: Image.Image,
+    after_img: Image.Image,
+) -> Optional[Tuple[str, Tuple[int, int]]]:
+    """
+    通过点击 (683,785) 前后两帧的色彩差分，检测 BD2 机关激活后瞬间弹出的反馈气泡：
+    - `"green_circle"`：发绿光的白色气泡 + 绿色圆圈 ⭕（形似绿眼睛），代表机关激活成功！
+    - `"red_cross"`：发红光的错误反馈气泡 ❌，代表点错且机关已重置。
+
+    使用前后帧差分（after 中新出现且 before 中没有的纯绿/纯红像素）并结合周围亮白色气泡核验证，
+    可彻底避免被背景绿树、绿矿石、角色血条误触发。
+
+    返回：
+        ("green_circle" | "red_cross", (x_norm, y_norm)) 或 None（未检测到）。
+    """
+    size = (640, 360)
+    bef = np.asarray(before_img.convert("RGB").resize(size, Image.Resampling.BILINEAR), dtype=np.int16)
+    aft = np.asarray(after_img.convert("RGB").resize(size, Image.Resampling.BILINEAR), dtype=np.int16)
+
+    # 只检查游戏主体操作区（避开顶部货币栏与底部边缘按钮）
+    y0, y1 = int(size[1] * 0.08), int(size[1] * 0.84)
+    x0, x1 = int(size[0] * 0.03), int(size[0] * 0.97)
+    b_roi = bef[y0:y1, x0:x1]
+    a_roi = aft[y0:y1, x0:x1]
+
+    # 1. 检测新出现的鲜艳纯绿色圆环像素（实测绿圈 ⭕ 均值 RGB ≈ 80,159,82：G 显著高于 R 和 B，且不是青蓝色）
+    def _green_ring_mask(arr: np.ndarray) -> np.ndarray:
+        r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+        return (g >= 135) & ((g - r) >= 40) & ((g - b) >= 40) & (r <= 140) & (b <= 140)
+
+    new_green = _green_ring_mask(a_roi) & (~_green_ring_mask(b_roi))
+    green_count = int(new_green.sum())
+    if green_count >= 35:
+        ys, xs = np.where(new_green)
+        # 检查绿环紧凑包围盒内是否存在对应的亮白/淡绿气泡底色（排除零散特效噪点）
+        by0, by1 = max(0, int(ys.min()) - 10), min(a_roi.shape[0], int(ys.max()) + 10)
+        bx0, bx1 = max(0, int(xs.min()) - 10), min(a_roi.shape[1], int(xs.max()) + 10)
+        patch = a_roi[by0:by1, bx0:bx1]
+        pr, pg, pb = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        bright_core = int(((pg >= 185) & (pr >= 165) & (pb >= 155) & (pg >= pr)).sum())
+        if bright_core >= 50:
+            cx_norm = int(round(((float(xs.mean()) + x0) / size[0]) * 1000))
+            cy_norm = int(round(((float(ys.mean()) + y0) / size[1]) * 1000))
+            return "green_circle", (cx_norm, cy_norm)
+
+    # 2. 检测新出现的鲜红错误叉号像素 ❌（并校验亮白气泡底色）
+    def _red_cross_mask(arr: np.ndarray) -> np.ndarray:
+        r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+        return (r >= 170) & ((r - g) >= 65) & ((r - b) >= 65) & (g <= 125) & (b <= 125)
+
+    new_red = _red_cross_mask(a_roi) & (~_red_cross_mask(b_roi))
+    if int(new_red.sum()) >= 35:
+        ys, xs = np.where(new_red)
+        by0, by1 = max(0, int(ys.min()) - 10), min(a_roi.shape[0], int(ys.max()) + 10)
+        bx0, bx1 = max(0, int(xs.min()) - 10), min(a_roi.shape[1], int(xs.max()) + 10)
+        patch = a_roi[by0:by1, bx0:bx1]
+        pr, pg, pb = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        bright_core = int(((pr >= 185) & (pg >= 165) & (pb >= 165)).sum())
+        if bright_core >= 50:
+            cx_norm = int(round(((float(xs.mean()) + x0) / size[0]) * 1000))
+            cy_norm = int(round(((float(ys.mean()) + y0) / size[1]) * 1000))
+            return "red_cross", (cx_norm, cy_norm)
+
+    return None
+
+
+class StuckGuardrail:
+    """
+    两级防卡死护栏：
+    - 轻度卡死（达到 `stuck_escalate_steps`）：建议升级请教 DeepSeek 专家；
+    - 重度卡死（达到 `stuck_pause_steps` 或反复点击同一点达上限）：强制暂停交给人工。
+    """
+
+    def __init__(self, config: CUAConfig) -> None:
+        self.config = config
+        self._prev_img: Optional[Image.Image] = None
+        self.stuck_steps: int = 0
+        # 仅记录最近若干次 click / long_press 的归一化坐标
+        self._recent_clicks: Deque[Tuple[float, float]] = deque(
+            maxlen=max(3, config.max_same_click_repeats)
+        )
+
+    def reset(self) -> None:
+        """人工接管并按回车恢复后，清空停滞计数与历史点击缓存。"""
+        self._prev_img = None
+        self.stuck_steps = 0
+        self._recent_clicks.clear()
+
+    def observe_frame(self, pil_img: Image.Image, last_action: str = "") -> Tuple[str, float]:
+        """
+        记录新的一帧并评估画面停滞状态。
+
+        参数：
+            pil_img: 当前帧
+            last_action: 上一步动作（若上一步是 wait，例如等待自动战斗，不计为异常停滞）
+
+        返回：
+            (状态: "ok" | "escalate" | "pause", 当前帧与上一帧的 MSE)
+        """
+        if self._prev_img is None:
+            self._prev_img = pil_img.copy()
+            return "ok", 999.0
+
+        mse = compute_frame_mse(self._prev_img, pil_img)
+        self._prev_img = pil_img.copy()
+
+        # 上一步如果本来就是在等待自动战斗或加载，则不累加停滞计数
+        if last_action == "wait":
+            return "ok", mse
+
+        if mse < self.config.stuck_mse_threshold:
+            self.stuck_steps += 1
+        else:
+            self.stuck_steps = 0
+            # 注意：不要在这里清空 `_recent_clicks`！
+            # 雨天/屏障闪电流等背景特效会让静止画面的 MSE 达到 40~90，
+            # 保留 `_recent_clicks` 才能在有特效的地图中准确抓出“原地连点 3 次同一点”死循环。
+
+        if self.stuck_steps >= self.config.stuck_pause_steps:
+            return "pause", mse
+        if self.stuck_steps >= self.config.stuck_escalate_steps:
+            return "escalate", mse
+        return "ok", mse
+
+    def check_repeated_click(self, decision: ActionDecision) -> bool:
+        """
+        检查本次点击是否与最近多次点击几乎重合（陷入原地连点死循环）。
+        返回 True 表示触发重复点击告警。
+        """
+        if decision.action not in ("click", "long_press"):
+            return False
+        if decision.x is None or decision.y is None:
+            return False
+
+        pt = (float(decision.x), float(decision.y))
+        self._recent_clicks.append(pt)
+
+        if len(self._recent_clicks) < self.config.max_same_click_repeats:
+            return False
+
+        # 判断最近 max_same_click_repeats 次点击是否全部落在同一小半径内
+        ref_x, ref_y = self._recent_clicks[-1]
+        for old_x, old_y in self._recent_clicks:
+            dist = math.hypot(old_x - ref_x, old_y - ref_y)
+            if dist > self.config.same_click_radius_norm:
+                return False
+        return True
+
+
+def draw_annotated_image(
+    pil_img: Image.Image,
+    decision: ActionDecision,
+    step_idx: int,
+) -> Image.Image:
+    """
+    在游戏截图副本上绘制落点准星与顶部状态栏，方便人工复盘模型瞄准精度。
+    - 本地 Qwen4 决策：红色准星
+    - DeepSeek 专家决策：蓝色准星
+    - OCR 快路径 / 护栏：绿色标记
+    """
+    canvas = pil_img.copy().convert("RGB")
+    draw = ImageDraw.Draw(canvas)
+    w, h = canvas.size
+
+    # 根据决策来源区分准星颜色
+    color_map = {
+        "local": (255, 59, 48),  # 红
+        "deepseek_expert": (10, 132, 255),  # 蓝
+        "fast_path": (52, 199, 89),  # 绿
+        "guardrail": (255, 159, 10),  # 橙
+    }
+    color = color_map.get(decision.source, (255, 59, 48))
+
+    # 绘制顶部状态栏（使用 ASCII 安全摘要避免系统缺少中文字体报错）
+    draw.rectangle([(0, 0), (w, 34)], fill=(18, 18, 22))
+    banner = (
+        f"Step {step_idx:03d} | src={decision.source} | scene={decision.scene} | "
+        f"act={decision.action} | conf={decision.confidence:.2f}"
+    )
+    if decision.x is not None and decision.y is not None:
+        banner += f" | norm=({int(decision.x)},{int(decision.y)})"
+    draw.text((12, 10), banner, fill=(245, 245, 245))
+
+    # 若包含目标点，绘制双圈十字准星
+    if decision.action in ("click", "long_press", "swipe") and (
+        decision.x is not None and decision.y is not None
+    ):
+        px, py = norm_to_pixel(decision.x, decision.y, w, h)
+        r = max(14, int(min(w, h) * 0.02))
+        draw.ellipse([(px - r, py - r), (px + r, py + r)], outline=color, width=4)
+        draw.line([(px - r - 10, py), (px + r + 10, py)], fill=color, width=3)
+        draw.line([(px, py - r - 10), (px, py + r + 10)], fill=color, width=3)
+
+        # 如果是滑动操作，连线标出起点到终点
+        if (
+            decision.action == "swipe"
+            and decision.x2 is not None
+            and decision.y2 is not None
+        ):
+            px2, py2 = norm_to_pixel(decision.x2, decision.y2, w, h)
+            draw.line([(px, py), (px2, py2)], fill=color, width=4)
+            draw.ellipse(
+                [(px2 - 8, py2 - 8), (px2 + 8, py2 + 8)],
+                fill=color,
+                outline=(255, 255, 255),
+                width=2,
+            )
+
+    return canvas
+
+
+class RunLogger:
+    """管理单次运行的调试截图（支持滚动清理旧图）、JSONL 轨迹日志与最新求助包导出。"""
+
+    def __init__(self, runs_root: Path, keep_recent_screenshots: int = 50) -> None:
+        self.runs_root = runs_root
+        # 仅保留最近 N 步截图（0 或负数表示不自动删除），避免长时间挂机撑爆磁盘
+        self.keep_recent_screenshots = int(keep_recent_screenshots)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.run_dir = runs_root / ts
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.trace_path = self.run_dir / "trace.jsonl"
+        # 按写入顺序记录已保存的截图路径，用于 O(1) 滚动删除 50 步以前的旧图
+        self._saved_images: Deque[Path] = deque()
+
+    def _prune_old_screenshots(self) -> int:
+        """
+        删除超出 `keep_recent_screenshots` 窗口的早期截图文件，返回本次删除张数。
+        """
+        if self.keep_recent_screenshots <= 0:
+            return 0
+        deleted = 0
+        while len(self._saved_images) > self.keep_recent_screenshots:
+            old_path = self._saved_images.popleft()
+            try:
+                if old_path.exists():
+                    old_path.unlink()
+                    deleted += 1
+            except OSError:
+                pass
+        return deleted
+
+    def save_step(
+        self,
+        step_idx: int,
+        pil_img: Image.Image,
+        decision: ActionDecision,
+        timings: dict[str, float],
+        mse: float,
+    ) -> Path:
+        """保存带准星标注的当前步图像，滚动清理 50 步以前的旧图，并追加 trace.jsonl。"""
+        annotated = draw_annotated_image(pil_img, decision, step_idx)
+        img_path = self.run_dir / f"step_{step_idx:03d}.jpg"
+        annotated.save(img_path, format="JPEG", quality=85)
+        self._saved_images.append(img_path)
+        self._prune_old_screenshots()
+
+        record = {
+            "step": step_idx,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "mse": round(mse, 2),
+            "timings": {k: round(v, 3) for k, v in timings.items()},
+            "image": str(img_path),
+            **decision.to_summary_dict(),
+        }
+        with self.trace_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return img_path
+
+    def save_help_bundle(
+        self,
+        pil_img: Image.Image,
+        reason: str,
+        history: list[dict],
+        guide_notes: str,
+    ) -> Tuple[Path, Path]:
+        """
+        保存固定路径的求助包（latest_help.png + latest_help.json），
+        方便用户随时在对话中让我直接读取截图和上下文协同排障。
+        """
+        self.runs_root.mkdir(parents=True, exist_ok=True)
+        img_path = self.runs_root / "latest_help.png"
+        json_path = self.runs_root / "latest_help.json"
+        pil_img.save(img_path, format="PNG")
+        payload = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "reason": reason,
+            "guide_notes": guide_notes,
+            "recent_history": history[-8:],
+            "screenshot": str(img_path),
+        }
+        json_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return img_path, json_path
+
+
+def notify_human(title: str, message: str) -> None:
+    """
+    发送 macOS 系统横幅通知并播放轻微提示音（静默忽略非 GUI 环境异常）。
+    """
+    safe_title = title.replace('"', '\\"')
+    safe_msg = message.replace('"', '\\"')[:160]
+    try:
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                f'display notification "{safe_msg}" with title "{safe_title}"',
+            ],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+    sound_file = Path("/System/Library/Sounds/Glass.aiff")
+    if sound_file.exists():
+        try:
+            subprocess.Popen(
+                ["afplay", str(sound_file)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:  # noqa: BLE001
+            pass

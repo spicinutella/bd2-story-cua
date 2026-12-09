@@ -1,0 +1,9 @@
+# 本地密钥、运行日志与截图缓存不纳入版本控制
+.env
+runs/
+__pycache__/
+*.pyc
+.DS_Store
+.venv/
+venv/
+*.egg-info/
