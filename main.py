@@ -25,10 +25,15 @@ main.py — Brown Dust 2 主线剧情混合 CUA 主入口。
 from __future__ import annotations
 
 import argparse
+import os
+import queue
+import re
 import sys
+import threading
 import time
 from collections import deque
-from typing import Deque
+from statistics import median
+from typing import Deque, Optional
 
 from config import ActionDecision, CUAConfig
 from controller import PlayCoverGameController
@@ -40,10 +45,50 @@ from guardrails import (
     detect_puzzle_feedback_bubble,
     notify_human,
 )
+from knowledge_base import StoryKnowledgeBase
+from terminal_pause import TerminalPause
 from vlm_client import LocalQwenClient
 
 
-def parse_args() -> argparse.Namespace:
+def apply_requested_hotfix(run_dir, max_steps, step, *, before_exec=None):
+    """只在动作边界或可恢复的技术暂停处，用原终端和原解释器载入已验证的版本。"""
+    marker = run_dir / "reload.request"
+    if not marker.is_file() or (max_steps > 0 and step >= max_steps):
+        return
+    # 每个运行目录只消费自己的请求；其他终端、干跑或历史记录不会被一起重启。
+    marker.unlink(missing_ok=True)
+    env = os.environ.copy()
+    if max_steps > 0:
+        env["_BD2_HOTFIX_REMAINING"] = str(max_steps - step)
+    argv = getattr(sys, "orig_argv", [sys.executable, *sys.argv])
+    print(f"🔄 {run_dir.name} 已收到热修，原终端接续，重新截取游戏画面。", flush=True)
+    sys.stderr.flush()
+    # exec 不会执行 finally；须在替换进程前交还原终端属性。
+    if before_exec is not None:
+        before_exec()
+    os.execve(sys.executable, [sys.executable, *argv[1:]], env)
+
+
+def technical_pause_input(prompt, run_dir, max_steps, step):
+    """允许人工回车或经验证的热修唤醒技术暂停；消费、战败等仍走原人工输入。"""
+    replies = queue.Queue()
+
+    def read_reply():
+        try:
+            replies.put(input(prompt))
+        except EOFError:
+            replies.put("q")
+
+    # 单个读取线程保留终端输入习惯，主线程可在没有键盘输入时处理定向热修。
+    threading.Thread(target=read_reply, daemon=True).start()
+    while True:
+        try:
+            return replies.get(timeout=0.5)
+        except queue.Empty:
+            apply_requested_hotfix(run_dir, max_steps, step)
+
+
+def parse_args(argv=None) -> argparse.Namespace:
     """解析命令行参数。"""
     parser = argparse.ArgumentParser(
         description="《棕色尘埃2》主线剧情混合 CUA（本地 Qwen4 + 云端 DeepSeek Flash 联网专家）"
@@ -98,29 +143,162 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="禁用本地 PaddleOCR 快路径，每步均交由视觉模型判断",
     )
-    parser.add_argument(
-        "--no-dual-frame",
-        action="store_true",
-        help="禁用上一帧+当前帧双图对比，仅发送单张当前截图",
+    frames = parser.add_mutually_exclusive_group()
+    frames.add_argument(
+        "--dual-frame", dest="dual_frame_mode", choices=("adaptive", "always", "off"),
+        help="双图策略：adaptive 仅解谜/疑似停滞时附上前帧（默认），always 总是，off 关闭",
     )
-    return parser.parse_args()
+    frames.add_argument("--no-dual-frame", dest="dual_frame_mode", action="store_const",
+                        const="off", help="兼容旧版，等同 --dual-frame off")
+    frames.add_argument("--always-dual-frame", dest="dual_frame_mode", action="store_const",
+                        const="always", help="等同 --dual-frame always")
+    return parser.parse_args(argv)
 
 
-def format_history(history: Deque[dict], limit: int = 5) -> str:
-    """将最近若干步历史决策格式化为紧凑文本，供视觉模型参考。"""
-    if not history:
-        return ""
-    recent = list(history)[-limit:]
+def format_history(history: Deque[dict], limit: int = 8) -> str:
+    """每步压为一行；精简描述，保留实际点击位置，完整解谜备忘另传。"""
     lines = []
-    for item in recent:
-        coord = ""
+    for item in list(history)[-limit:]:
+        coords = ""
         if item.get("x") is not None and item.get("y") is not None:
-            coord = f" ({int(item['x'])},{int(item['y'])})"
-        lines.append(
-            f"- Step {item['step']} [{item['source']}] scene={item['scene']} "
-            f"act={item['action']}{coord} conf={item['confidence']:.2f} | {item['thought']}"
-        )
+            coords = f"@{int(item['x'])},{int(item['y'])}"
+        reason = " ".join(item["thought"].split())[:22]
+        lines.append(f"{item['step']} {item['scene']}/{item['action']}{coords} {reason}")
     return "\n".join(lines)
+
+
+def is_puzzle_interaction(decision: Optional[ActionDecision]) -> bool:
+    """判定是否点击右下交互槽，用同一坐标范围路由深思与反馈抓拍。"""
+    return (
+        decision is not None and decision.action == "click"
+        and decision.scene in ("quest_map", "puzzle")
+        and decision.x is not None and decision.y is not None
+        and abs(decision.x - 683) <= 45 and abs(decision.y - 785) <= 45
+    )
+
+
+def targets_quest_tracker(decision: ActionDecision) -> bool:
+    """识别点任务栏的意图，包括误瞄到其上方工具栏的本地或专家决策。"""
+    if (
+        decision.source not in ("local", "deepseek_expert") or decision.scene != "quest_map" or decision.action != "click"
+        or decision.x is None or decision.y is None
+        or not (750 <= decision.x <= 960 and 0 <= decision.y <= 260)
+        # 「任务栏下方的快速探索」是独立按钮，不可把它吸附到上方的任务文字。
+        or "快速探索" in decision.thought
+    ):
+        return False
+    return bool(re.search(
+        r"(?:点[击按]?|按下?|轻触|选择)[^，。；\n]{0,9}"
+        r"(?:任务(?:栏|名|文字|标题|追踪)|主线(?:栏|文字|寻路|任务)|文字条寻路)"
+        r"|(?:主线)?任务栏寻路|任务栏[^。；\n]{0,20}点击寻路",
+        decision.thought,
+    ))
+
+
+def verify_hud_click(decision, fast_path, bgr_img, tracker_observation, story_mode, in_puzzle, previous_image=None,
+                     *, auto_battle=True):
+    """在实际派发前，用本帧证据复核可能与背包重叠的目标。"""
+    if decision.source not in ("local", "deepseek_expert") or decision.action != "click":
+        return decision
+    x, y = decision.x, decision.y
+    if x is None or y is None:
+        return decision
+    text = decision.thought
+    if re.search(r"(?:点击?|按|使用)\s*(?:一键|一鍵)(?:使用|開啟|开启)箱子", text):
+        reason = "背包中只允许退出，等待识别返回键"
+    elif ("背包" in text or "消耗品" in text) and "左上" in text and not (x < 200 and y < 160):
+        reason = "背包返回意图与左上角落点不符"
+    elif re.search(r"REWARD|[奖獎][励勵][弹彈]窗|[钻鑽]石(?:[说說]明|[详詳]情)", text, re.I) and fast_path.enabled:
+        # 即使专家在循环里改判，也不能点奖励物品来关闭弹窗。
+        reward = fast_path.reward_action(bgr_img)
+        if reward is not None:
+            return reward
+        reason = "未确认奖励页或道具说明的返回操作"
+    elif re.search(r"快速探索|(?:点[击擊]?|按)[^，。]{0,6}自[动動][进進]行", text):
+        # 模型想点快速探索时也要核对当前按钮，避免误按任务栏、消耗确认或取消自动进行。
+        if story_mode == "skip" and auto_battle and not in_puzzle:
+            explore = fast_path.quick_exploration_action(bgr_img)
+            if explore is not None:
+                return explore
+        reason = "当前模式或画面未确认可启动快速探索"
+    elif targets_quest_tracker(decision):
+        # 转场、布局变化或缺失标题时，不能沿用历史文字框或模型的工具栏坐标。
+        if not in_puzzle:
+            _, center = tracker_observation if tracker_observation is not None else fast_path.read_quest_tracker(bgr_img)
+            if center is not None and 750 <= center[0] <= 950 and 145 <= center[1] <= 260:
+                decision.x, decision.y = center
+                return decision
+            # 显式纯模型模式仍可瞄准任务文字所在的窄带，顶栏继续受保护。
+            if not fast_path.enabled and 775 <= x <= 910 and 170 <= y <= 202:
+                return decision
+        reason = "本帧未确认可寻路的主线文字，等待重新定位"
+    elif 750 <= x <= 960 and y <= 135 and (
+        decision.scene == "dialogue" or re.search(r"SKIP|跳[过過]|快进|快進", text, re.I)
+    ):
+        # 地图播一句台词时，背包占据与剧情 SKIP 相同的位置；检查箭头与相邻控件。
+        dialogue = fast_path.dialogue_action(bgr_img, story_mode) if not in_puzzle else None
+        if dialogue is not None:
+            return dialogue
+        # 从过场中途启动时没有先前的剧情工具栏，须有模型与连续两帧的动画证据。
+        if (story_mode == "skip" and not in_puzzle and previous_image is not None
+                and decision.scene == "dialogue" and decision.confidence >= 0.80
+                and re.search(r"SKIP|跳[过過]|快[进進]", text, re.I)):
+            movie = fast_path.confirm_movie_skip(bgr_img, previous_image)
+            if movie is not None:
+                return movie
+        reason = "右上未确认可用的剧情跳过键，等待台词或转场"
+    elif decision.scene == "quest_map" and 750 <= x <= 960 and y <= 135 and re.search(
+        r"寻路|探索|主线|任务栏|左上返回", text
+    ):
+        # 目标描述含糊时也不得把地图的背包一排当成任务文字或快速探索按钮。
+        reason = "地图导航落点位于顶部工具栏，等待重新定位"
+    else:
+        return decision
+    return ActionDecision(scene=decision.scene, action="wait", wait_sec=0.6, source="guardrail",
+                          thought=f"{reason}（拦截 {x:.0f},{y:.0f}）")
+
+
+def interaction_hand_hint(center) -> str:
+    """描述本帧手掌槽的位置；任务归属仍由模型结合角色附近实物与主线判定。"""
+    if center is None:
+        return ""
+    x, y = center
+    return (
+        f"当前帧手掌交互槽({x:.0f},{y:.0f})亮起。核对角色身旁带标记或发光的目标与主线任务；"
+        "明确吻合主线，或人物正贴着可见的未开宝箱时，点手掌。仅凭手掌不能认定目标。"
+    )
+
+
+def recent_field_chest(history):
+    """短暂记住刚走近或开启的宝箱。换场景即失效，避免卡在同一只箱子旁反复点击。"""
+    for item in list(history)[-3:][::-1]:
+        if item.get("scene") != "quest_map":
+            break
+        if item.get("fast_path_rule") in ("field_chest_approach", "field_chest_wait", "field_chest_open"):
+            return item["fast_path_rule"]
+    return ""
+
+
+def request_previous_frame(config, in_puzzle, last_decision, stuck_steps, mse) -> bool:
+    """常规步只发当前帧；点后变化小、已卡住或正在解谜时才比较两帧。"""
+    if not config.enable_dual_frame_compare or config.dual_frame_mode == "off":
+        return False
+    click_unchanged = last_decision is not None and last_decision.action == "click" and mse < 150
+    return config.dual_frame_mode == "always" or in_puzzle or stuck_steps >= 1 or click_unchanged
+
+
+def needs_puzzle_thinking(config, in_puzzle, last_decision, signal, new_prompt, stuck_steps, mse) -> bool:
+    """反馈、重置提示和无效操作需要推理；走位及单纯点掉后续提示无需深思。"""
+    if not in_puzzle or not config.omlx_puzzle_enable_thinking:
+        return False
+    if signal or new_prompt or stuck_steps >= 1 or is_puzzle_interaction(last_decision):
+        return True
+    if last_decision is None:
+        return False
+    return (
+        last_decision.confidence < config.escalate_confidence_threshold
+        or (last_decision.action == "click" and mse < 150)
+    )
 
 
 def build_puzzle_search_query(decision: ActionDecision) -> str:
@@ -187,22 +365,30 @@ def execute_action(
     dry_run: bool,
     step_interval: float,
     skip_wait_sec: float = 1.0,
+    fast_skip_delay_sec: float = 0.40,
+    fast_confirm_delay_sec: float = 0.55,
+    dialogue_click_delay_sec: float = 0.45,
 ) -> None:
     """根据最终决策向 PlayCover 发送操作，或在 dry-run 模式下只打印日志。"""
     if decision.action == "wait":
-        # 仅在自动战斗中允许较长等待；跳过剧情/转场/弹窗等场景统一压缩到 skip_wait_sec (1.0s)
-        max_wait = 5.0 if decision.scene == "battle_running" else skip_wait_sec
+        # OCR 等待值已由确定场景给出，保留寻路的 1.2 秒；模型等待仍受原有上限保护。
+        max_wait = 5.0 if decision.scene == "battle_running" or decision.fast_path_rule == "auto_moving" else skip_wait_sec
         wait_s = max(0.5, min(max_wait, decision.wait_sec))
-        print(f"    ⏳ 等待 {wait_s:.1f}s ...")
+        print(f"    ⏳ 等待 {wait_s:.2f}s ...")
         time.sleep(wait_s)
         return
 
-    # 跳过剧情/弹窗点击后直接采用较短的 1.0s 间隔加快节奏
-    post_wait = (
-        min(step_interval, skip_wait_sec)
-        if decision.scene in ("dialogue", "popup")
-        else step_interval
-    )
+    # 用识别器的规则标记区分同一场景的不同按钮，避免靠描述文本猜测动作。
+    post_wait = step_interval
+    if decision.action == "click":
+        if decision.source == "fast_path" and decision.fast_path_rule in ("skip_icon", "cinematic_skip", "skip_confirm", "victory_leave"):
+            rule_delay = {"skip_icon": fast_skip_delay_sec, "cinematic_skip": fast_skip_delay_sec,
+                          "skip_confirm": fast_confirm_delay_sec, "victory_leave": 0.8}
+            post_wait = min(step_interval, rule_delay[decision.fast_path_rule])
+        elif decision.scene == "dialogue":
+            post_wait = min(step_interval, dialogue_click_delay_sec)
+        elif decision.scene == "popup":
+            post_wait = min(step_interval, skip_wait_sec)
 
     if dry_run:
         print(
@@ -238,6 +424,51 @@ def execute_action(
         time.sleep(post_wait)
 
 
+def capture_puzzle_interaction(ctrl, decision, pil_img, step_interval):
+    """点击交互后抓拍短暂绿圈/红叉，再等足走位基础间隔并交回精确的反馈帧。"""
+    started = time.perf_counter()
+    px, py = ctrl.click_norm(decision.x, decision.y)
+    print(
+        f"    👆 点击解谜交互键 ({px}, {py}) [norm=({decision.x:.0f}, {decision.y:.0f})]，监听绿圈 ⭕ 反馈..."
+    )
+    pending_puzzle_signal = ""
+    detected_feedback = None
+    feedback_snap = None
+    for delay_s in (0.35, 0.40):
+        time.sleep(delay_s)
+        try:
+            snap_pil, _, _ = ctrl.capture()
+            fb = detect_puzzle_feedback_bubble(pil_img, snap_pil)
+            if fb is not None:
+                detected_feedback = fb
+                feedback_snap = snap_pil
+                break
+        except Exception:  # noqa: BLE001
+            pass
+
+    if detected_feedback is not None:
+        fb_kind, (fx, fy) = detected_feedback
+        if fb_kind == "green_circle":
+            print(
+                f"    🟢 抓拍到激活成功信号【发绿光 ⭕ 气泡】位置 norm=({fx}, {fy})！"
+            )
+            pending_puzzle_signal = (
+                f"【系统视觉强信号 🟢】刚刚点击(683,785)后，在画面 ({fx},{fy}) 处清晰抓拍到机关上方弹出"
+                "【发绿光的白色气泡 + 绿色圆圈 ⭕（绿眼睛）】！这明确证明刚才激活的那只机关【已成功点亮】！"
+                "请立即将其写入 puzzle_state 的「已知正确前缀」和「当前场上已点亮」，并继续去点下一只未激活的雕像！"
+            )
+        elif fb_kind == "red_cross":
+            print(
+                f"    🔴 抓拍到激活失败信号【红色 ❌ 气泡】位置 norm=({fx}, {fy})！"
+            )
+            pending_puzzle_signal = (
+                f"【系统视觉强信号 ❌】刚刚点击(683,785)后，在画面 ({fx},{fy}) 处抓拍到【红色 ❌ 错误气泡】！"
+                "说明刚才激活的机关顺序不对且整组机关已重置归零！请将其记入「失败排除」，并先重放「已知正确前缀」再试其他候选！"
+            )
+    time.sleep(max(0.0, step_interval - (time.perf_counter() - started)))
+    return pending_puzzle_signal, feedback_snap
+
+
 def main() -> int:
     args = parse_args()
     config = CUAConfig.from_env()
@@ -245,11 +476,16 @@ def main() -> int:
     config.story_mode = args.story_mode
     config.battle_mode = args.battle_mode
     config.max_steps = args.max_steps
+    remaining = os.environ.pop("_BD2_HOTFIX_REMAINING", "")
+    if config.max_steps > 0 and remaining.isdecimal() and int(remaining) > 0:
+        config.max_steps = min(int(remaining), config.max_steps)
     config.step_interval_sec = args.step_interval
     config.keep_recent_screenshots = args.keep_screenshots
     config.enable_expert = not args.no_expert
     config.enable_fast_path = not args.no_fast_path
-    config.enable_dual_frame_compare = not args.no_dual_frame
+    if args.dual_frame_mode is not None:
+        config.dual_frame_mode = args.dual_frame_mode
+        config.enable_dual_frame_compare = args.dual_frame_mode != "off"
 
     qwen = LocalQwenClient(config)
     expert = DeepSeekExpertClient(config)
@@ -286,18 +522,35 @@ def main() -> int:
         else:
             print(f"ℹ️  本地 OCR 快路径未启用（{fast_path.init_error}），使用纯视觉模型模式")
 
+    # 初始化本地全章节主线攻略库（支持毫秒级查表与自动沉淀）
+    kb = None
+    if config.enable_knowledge_base:
+        kb = StoryKnowledgeBase(
+            builtin_path=config.knowledge_builtin_path,
+            learned_path=config.knowledge_learned_path,
+        )
+        n_builtin, n_learned = kb.stats
+        print(f"📚 本地主线攻略库已就绪：内置 {n_builtin} 条，本地自动沉淀 {n_learned} 条")
+
     guard = StuckGuardrail(config)
     logger = RunLogger(
         config.runs_dir,
         keep_recent_screenshots=config.keep_recent_screenshots,
+        dry_run=config.dry_run,
     )
-    # 历史缓存保留解谜窗口长度（默认 12 步），常规对话/跑图时只取最近 5 步
+    # 解谜保留较长历史，常规只发送最近几步；完整的机关备忘独立传给模型。
     history: Deque[dict] = deque(
         maxlen=max(config.history_window, config.puzzle_history_window)
     )
     guide_notes: str = ""
     last_action: str = ""
     last_scene: str = ""
+    last_decision: Optional[ActionDecision] = None
+    puzzle_review_due = False
+    last_was_puzzle_prompt = False
+    last_title_read_step = -100
+    last_kb_hit_ids: tuple[str, ...] = ()
+    current_quest_title: str = ""
     # 保存上一帧截图副本，供下一轮双图对比直观看出“点完之后画面哪变了”
     prev_pil_img = None
     # 解谜试错追踪：先让本地 oMLX 自主穷举最多 max_local_puzzle_attempts 步，超限再召唤 DeepSeek 查攻略
@@ -319,12 +572,42 @@ def main() -> int:
     print("-" * 60)
 
     step = 0
+    run_status = 0
+    logged_steps = fast_steps = 0
+    blocked_hud_steps = 0  # 连续定位失败时触发原有的人工接管流程，避免无限等待。
+    active_sec = 0.0
+    local_call_seconds: list[float] = []
+    skip_pair_seconds: list[float] = []
+    last_skip_started = None
+    # 仅已核实的普通剧情工具栏/跳过确认可以开启随后八步的过场上下文。
+    last_toolbar_step = -100
     capture_fail_streak = 0  # 连续截屏失败次数（窗口最小化/隐藏时不直接崩溃）
+    shortcut = TerminalPause()
+    reset_after_takeover = False
     try:
+        if shortcut.start():
+            print("快捷键：在本终端按 Ctrl+P 暂停并手动接管，Ctrl+C 退出。", flush=True)
         while True:
             if config.max_steps > 0 and step >= config.max_steps:
                 print(f"🏁 已完成设定的 {config.max_steps} 步上限，安全退出。")
                 break
+            if shortcut.requested.is_set():
+                shortcut.wait_for_resume()
+                reset_after_takeover = True
+            if reset_after_takeover:
+                # 玩家可能已经换地图、处理弹窗或解开机关；从新截图重新建立这些判断。
+                guard.reset()
+                history.clear()
+                last_action = last_scene = guide_notes = current_quest_title = ""
+                last_decision = prev_pil_img = last_skip_started = None
+                last_toolbar_step = last_title_read_step = -100
+                last_kb_hit_ids = ()
+                puzzle_review_due = last_was_puzzle_prompt = in_puzzle_mode = puzzle_guide_fetched = False
+                non_puzzle_map_streak = puzzle_local_attempts = puzzle_total_steps = 0
+                puzzle_state_note = pending_puzzle_signal = ""
+                capture_fail_streak = blocked_hud_steps = 0
+                reset_after_takeover = False
+            apply_requested_hotfix(logger.run_dir, config.max_steps, step, before_exec=shortcut.stop)
             step += 1
 
             timings: dict[str, float] = {}
@@ -343,10 +626,19 @@ def main() -> int:
                     notify_human("BD2 主线 CUA 截屏中断", "请检查游戏窗口是否可见或已重启")
                     if config.dry_run:
                         break
-                    user_in = input("恢复游戏窗口显示后按 [Enter] 继续，输入 q 回车退出: ").strip().lower()
+                    # 回车/q 提示期间由原有输入逻辑独占终端，不与快捷键抢读。
+                    shortcut.stop()
+                    try:
+                        user_in = technical_pause_input("恢复游戏窗口显示后按 [Enter] 继续，输入 q 回车退出: ",
+                                                        logger.run_dir, config.max_steps, step).strip().lower()
+                    except EOFError:
+                        print("当前无人工输入，已停止等待游戏窗口。")
+                        break
                     if user_in == "q":
                         print("👋 已退出。")
                         break
+                    shortcut.start()
+                    reset_after_takeover = True
                     capture_fail_streak = 0
                     ctrl.connect()
                 else:
@@ -356,7 +648,7 @@ def main() -> int:
 
             # 1. 护栏检测画面停滞状态
             stuck_state, mse = guard.observe_frame(pil_img, last_action=last_action)
-            # 解谜模式下提供更长（30 步）历史，帮助本地模型完整记住尝试过的雕像与“不是这个”提示
+            # 解谜模式读取较长历史，保留已尝试的机关及其反馈。
             hist_limit = (
                 config.puzzle_history_window
                 if in_puzzle_mode
@@ -364,6 +656,23 @@ def main() -> int:
             )
             history_text = format_history(history, limit=hist_limit)
             decision: ActionDecision
+            # 这个框仅对当前原始截图有效；循环下一步必须重新定位。
+            tracker_observation = None
+            puzzle_on_capture = in_puzzle_mode
+
+            fast_decision = None
+            if stuck_state != "pause":
+                # 正在解谜时保留提示对话，避免 SKIP 盖掉“不是这个”等关键反馈。
+                t_fast = time.perf_counter()
+                fast_decision = fast_path.check(bgr_img, story_mode="read" if in_puzzle_mode else config.story_mode,
+                                                allow_field_interaction=not in_puzzle_mode,
+                                                allow_dialogue=not in_puzzle_mode,
+                                                allow_quick_explore=config.battle_mode == "auto",
+                                                recent_chest=recent_field_chest(history),
+                                                after_skip_confirm=(not config.dry_run and last_decision is not None
+                                                                    and last_decision.fast_path_rule == "skip_confirm"),
+                                                recent_story=step - last_toolbar_step <= 8)
+                timings["fast_path_sec"] = time.perf_counter() - t_fast
 
             if stuck_state == "pause":
                 decision = ActionDecision(
@@ -374,7 +683,7 @@ def main() -> int:
                     pause_reason="画面连续多步无变化，可能卡在解谜/机关/弹窗中，请人工接管",
                     source="guardrail",
                 )
-            elif stuck_state == "escalate" and expert.is_configured:
+            elif stuck_state == "escalate" and fast_decision is None and expert.is_configured:
                 print(
                     f"[Step {step:03d}] ⚠️  画面连续 {guard.stuck_steps} 步无变化 (MSE={mse:.1f})，自动请教 DeepSeek Flash..."
                 )
@@ -387,27 +696,35 @@ def main() -> int:
                 )
                 timings["expert_sec"] = time.perf_counter() - t_exp
             else:
-                # 2. 尝试本地 OCR 快路径（毫秒级精准处理「跳过对话->确认」、自动战斗等待、战败拦截）
-                fast_decision = fast_path.check(bgr_img, story_mode=config.story_mode)
                 if fast_decision is not None:
                     decision = fast_decision
+                    # 快路径也能首先发现战斗，及时退出上一张地图的机关上下文。
+                    if in_puzzle_mode and decision.scene in ("battle_prep", "battle_running", "battle_result"):
+                        in_puzzle_mode = False
+                        non_puzzle_map_streak = puzzle_local_attempts = puzzle_total_steps = 0
+                        puzzle_guide_fetched = puzzle_review_due = last_was_puzzle_prompt = False
+                        pending_puzzle_signal = puzzle_state_note = ""
                 else:
-                    # 3. 常规走本地 oMLX Qwen4-35B-A3B
-                    # 解谜模式下自动开启深度思考（enable_thinking=True, max_tokens=2048），
-                    # 让模型有充足时间完成“前缀重置 + 排除法”推理；常规跑图/对话保持极速无思考。
+                    # 只把上一次刚点击或抓拍的反馈图放入必要请求，所有操作坐标仍基于当前帧。
+                    compare_frames = request_previous_frame(config, in_puzzle_mode, last_decision, guard.stuck_steps, mse)
+                    previous_for_request = prev_pil_img if compare_frames else None
+                    use_puzzle_thinking = needs_puzzle_thinking(
+                        config, in_puzzle_mode, last_decision, pending_puzzle_signal, puzzle_review_due, guard.stuck_steps, mse,
+                    )
                     puzzle_hint = ""
-                    use_puzzle_thinking = False
                     if in_puzzle_mode:
-                        use_puzzle_thinking = config.omlx_puzzle_enable_thinking
                         puzzle_hint = (
-                            f"当前处于机关解谜深度推理阶段（第 {puzzle_local_attempts + 1}/{config.max_local_puzzle_attempts} 步）。"
-                            "严禁凭雕像本身发白判断已激活，只认雕像上方弹出的【发绿光白色气泡 + 绿色圆圈 ⭕】作为激活成功标志！"
-                            "请严格遵循前缀回溯规律：若第1只成功、第2只失败重置，下一轮必须先重按已确认的第1只，再试未排除的下一只！"
-                            "走近雕像后若右下角(683,785)亮起(!)必须先点(683,785)激活；请务必更新 puzzle_state 字段。"
+                            f"机关试错 {puzzle_local_attempts + 1}/{config.max_local_puzzle_attempts}。"
+                            "保留提示并更新机关备忘，点错重置后先回放已确认前缀。"
                         )
                         if pending_puzzle_signal:
                             puzzle_hint = f"{pending_puzzle_signal}\n{puzzle_hint}"
-                            pending_puzzle_signal = ""
+
+                    # 仅快路径未命中时识别手掌；同一帧的补判共用结果，下一帧重新检测。
+                    t_hand = time.perf_counter()
+                    hand_hint = interaction_hand_hint(fast_path.detect_interaction_hand(bgr_img))
+                    timings["hand_template_sec"] = time.perf_counter() - t_hand
+                    frame_hint = "\n".join(filter(None, (puzzle_hint, hand_hint)))
 
                     t_vlm = time.perf_counter()
                     try:
@@ -415,18 +732,72 @@ def main() -> int:
                             pil_img=pil_img,
                             history_text=history_text,
                             guide_notes=guide_notes,
-                            extra_hint=puzzle_hint,
-                            prev_img=prev_pil_img,
+                            extra_hint=frame_hint,
+                            prev_img=previous_for_request,
                             puzzle_state=puzzle_state_note if in_puzzle_mode else "",
-                            enable_thinking_override=use_puzzle_thinking,
-                            max_tokens_override=(
-                                config.omlx_puzzle_max_tokens if use_puzzle_thinking else None
-                            ),
-                            timeout_override=(
-                                config.omlx_puzzle_timeout_sec if use_puzzle_thinking else None
-                            ),
+                            enable_thinking_override=use_puzzle_thinking if in_puzzle_mode else None,
+                            max_tokens_override=config.omlx_puzzle_max_tokens if use_puzzle_thinking else None,
+                            timeout_override=config.omlx_puzzle_timeout_sec if use_puzzle_thinking else None,
                         )
+                        timings["local_vlm_sec"] = time.perf_counter() - t_vlm
+                        pending_puzzle_signal = ""
+                        puzzle_review_due = False
+
+                        # 在本帧确认地图/机关后才读标题，进入新场景立即读，持续跑图每四步最多读一次。
+                        prior_guide = guide_notes
+                        field_scenes = ("quest_map", "puzzle")
+                        title_due = kb is not None and decision.scene in field_scenes and (
+                            decision.scene != last_scene or step - last_title_read_step >= 4
+                        )
+                        aiming_at_tracker = not in_puzzle_mode and targets_quest_tracker(decision)
+                        if title_due or aiming_at_tracker:
+                            t_title = time.perf_counter()
+                            last_title_read_step = step
+                            tracker_observation = fast_path.read_quest_tracker(bgr_img)
+                            ocr_quest, _ = tracker_observation
+                            timings["quest_title_sec"] = time.perf_counter() - t_title
+                            if ocr_quest and kb is not None:
+                                title_changed = bool(current_quest_title and ocr_quest != current_quest_title)
+                                current_quest_title = ocr_quest
+                                kb_hits = kb.lookup(ocr_quest)
+                                hit_ids = tuple(e.id for e in kb_hits)
+                                if title_changed and not kb_hits:
+                                    guide_notes = ""
+                                    last_kb_hit_ids = ()
+                                if kb_hits and hit_ids != last_kb_hit_ids:
+                                    guide_notes = kb.format_entries(kb_hits, max_chars=750)
+                                    last_kb_hit_ids = hit_ids
+                                    packs = " / ".join(e.pack for e in kb_hits)
+                                    print(f"[Step {step:03d}] 📚 本地攻略库命中「{ocr_quest}」-> {packs}")
+
+                        # 初次发现顺序机关且要选择目标时，先结合本帧标题/攻略建立计划，再动手。
+                        # 已出现交互键或只需等待时，下轮根据实际反馈再推演。
+                        initial_plan = (
+                            not in_puzzle_mode and decision.scene == "puzzle"
+                            and config.omlx_puzzle_enable_thinking and decision.action == "click"
+                            and not is_puzzle_interaction(decision)
+                        )
+                        guide_changed = prior_guide != guide_notes and decision.action in ("click", "swipe", "long_press")
+                        if initial_plan or guide_changed:
+                            # 标题变更时复核这个尚未执行的动作。地图用短响应，解谜按同一规则选预算。
+                            planning = initial_plan or use_puzzle_thinking
+                            puzzle_request = decision.scene == "puzzle" or in_puzzle_mode
+                            compare = request_previous_frame(config, puzzle_request, last_decision, guard.stuck_steps, mse)
+                            plan_hint = "首次选择机关，请根据攻略和可见证据记录计划。" if initial_plan else "任务攻略已更新，请依据当前目标重新确认操作。"
+                            t_vlm = time.perf_counter()
+                            decision = qwen.decide(
+                                pil_img=pil_img,
+                                history_text=format_history(history, config.puzzle_history_window) if puzzle_request else history_text,
+                                guide_notes=guide_notes, extra_hint="\n".join(filter(None, (frame_hint, plan_hint))),
+                                prev_img=prev_pil_img if compare else None,
+                                puzzle_state=puzzle_state_note if puzzle_request else "",
+                                enable_thinking_override=planning if puzzle_request else None,
+                                max_tokens_override=config.omlx_puzzle_max_tokens if planning else None,
+                                timeout_override=config.omlx_puzzle_timeout_sec if planning else None,
+                            )
+                            timings["local_vlm_plan_sec"] = time.perf_counter() - t_vlm
                     except Exception as exc:  # noqa: BLE001 - 单步请求异常时平滑等待重试，不让程序闪退
+                        timings["local_vlm_failed_sec"] = time.perf_counter() - t_vlm
                         print(f"[Step {step:03d}] ⚠️  本地 oMLX 本步请求异常：{exc}，等待 2 秒后重试...")
                         decision = ActionDecision(
                             scene=last_scene or "unknown",
@@ -436,13 +807,9 @@ def main() -> int:
                             wait_sec=2.0,
                             source="guardrail",
                         )
-                    timings["local_vlm_sec"] = time.perf_counter() - t_vlm
 
                     # 3a. 维护解谜状态机：点错机关弹出的短对话/弹窗不清空解谜记忆，
                     # 只有进入战斗或连续 3 步回到普通 quest_map（脱离解谜区域）才清零计数。
-                    if decision.puzzle_state:
-                        puzzle_state_note = decision.puzzle_state[:500]
-
                     if decision.scene == "puzzle":
                         in_puzzle_mode = True
                         non_puzzle_map_streak = 0
@@ -539,8 +906,13 @@ def main() -> int:
                                     pil_img=pil_img,
                                     history_text=history_text,
                                     guide_notes=guide_notes,
-                                    extra_hint="刚刚已为你查到上述攻略，请直接结合攻略和截图输出具体点击动作（不要再次重复搜索同一问题）。",
-                                    prev_img=prev_pil_img,
+                                    extra_hint="\n".join(filter(None, (
+                                        frame_hint, "已查到上述攻略，请结合截图给出具体操作，避免重复搜索。",
+                                    ))),
+                                    prev_img=prev_pil_img if request_previous_frame(
+                                        config, in_puzzle_mode, last_decision, guard.stuck_steps, mse,
+                                    ) else None,
+                                    puzzle_state=puzzle_state_note if in_puzzle_mode else "",
                                 )
                                 timings["local_vlm_retry_sec"] = time.perf_counter() - t_vlm2
                             else:
@@ -592,12 +964,17 @@ def main() -> int:
                                 or f"本地模型置信度过低 ({decision.confidence:.2f}) 且未启用云端专家"
                             )
 
-            # 若云端专家附带了攻略笔记，更新短期记忆供后续本地步骤复用
-            if decision.guide_note:
-                guide_notes = decision.guide_note[:800]
+            # 复核最终决策，避免攻略重判或暂停后仍沿用先前候选。先修正再交防连点护栏。
+            puzzle_guard = puzzle_on_capture or in_puzzle_mode
+            # 上一帧来自同一段剧情或加载过程，不能借用地图、商店或人工暂停前的画面。
+            movie_previous = prev_pil_img if last_scene in ("dialogue", "loading") else None
+            decision = verify_hud_click(decision, fast_path, bgr_img, tracker_observation, config.story_mode, puzzle_guard,
+                                        movie_previous, auto_battle=config.battle_mode == "auto")
 
             # 4. 重复点击同一点防死循环校验
-            if guard.check_repeated_click(decision):
+            technical_pause = False
+            battle_turn = fast_path.battle_button_turn(bgr_img, decision)
+            if guard.check_repeated_click(decision, battle_turn):
                 if decision.source == "local" and expert.is_configured:
                     print(
                         f"[Step {step:03d}] 🔁 检测到连续重复点击同一点，请教 DeepSeek Flash 破局..."
@@ -611,18 +988,52 @@ def main() -> int:
                         guide_notes=guide_notes,
                     )
                     timings["expert_repeat_sec"] = time.perf_counter() - t_exp
+                    # 连点护栏可能在最后一刻换成新的专家坐标，仍要经过相同的复核。
+                    decision = verify_hud_click(decision, fast_path, bgr_img, tracker_observation, config.story_mode, puzzle_guard,
+                                                movie_previous, auto_battle=config.battle_mode == "auto")
                 else:
+                    # 同一按钮确实未推进时仍暂停；热修通过验证后可以在这一类技术暂停处接手。
+                    target = decision.fast_path_rule or (f"TURN.{battle_turn} BATTLE" if battle_turn is not None else decision.scene)
                     decision = ActionDecision(
                         scene=decision.scene,
                         thought="连续多次重复点击同一坐标区域，已触发防死循环护栏",
                         confidence=0.0,
                         action="pause_for_human",
-                        pause_reason="反复点击同一位置无效，已暂停等待人工处理",
+                        pause_reason=f"{target} 的落点 ({decision.x:.0f},{decision.y:.0f}) 连续重复，已暂停",
                         source="guardrail",
                     )
+                    technical_pause = True
 
-            # 5. 保存准星标注图和 JSONL 轨迹
-            img_path = logger.save_step(step, pil_img, decision, timings, mse)
+            if decision.source == "guardrail" and decision.action == "wait":
+                blocked_hud_steps += 1
+                if blocked_hud_steps >= config.stuck_pause_steps:
+                    decision.action = "pause_for_human"
+                    decision.pause_reason = f"连续 {blocked_hud_steps} 次无法确认点击目标：{decision.thought}"
+                    technical_pause = True
+                    blocked_hud_steps = 0
+            else:
+                blocked_hud_steps = 0
+
+            # 推理期间收到接管请求时，丢弃整步且不消耗预算。战败、消费仍进入人工确认。
+            if shortcut.requested.is_set() and decision.action != "pause_for_human":
+                step -= 1
+                continue
+
+            # 临时按钮坐标不属于机关攻略，尤其不能把连点护栏最后换来的坐标写入下步历史。
+            puzzle_context = decision.scene == "puzzle" or (
+                in_puzzle_mode and decision.scene in ("quest_map", "dialogue", "popup")
+            )
+            if not puzzle_context:
+                decision.guide_note = decision.puzzle_state = ""
+            elif decision.guide_note:
+                guide_notes = decision.guide_note[:800]
+                if kb is not None and decision.source == "deepseek_expert":
+                    title_for_kb = current_quest_title or decision.search_query or decision.scene
+                    if kb.record_learned(title_for_kb, guide_notes, puzzle_type="puzzle"):
+                        print(f"    💾 已将机关攻略加入 {kb.learned_path.name}")
+
+            # 按动作实际使用的原始截图画准星。即使执行中断，也留下点击前依据。
+            save_image = config.save_fast_wait_screenshots or not (decision.source == "fast_path" and decision.action == "wait")
             print(
                 f"[Step {step:03d}] [{decision.source}] scene={decision.scene} "
                 f"act={decision.action} conf={decision.confidence:.2f} | {decision.thought}"
@@ -631,11 +1042,84 @@ def main() -> int:
                 print(f"    📝 攻略笔记已更新: {decision.guide_note[:100]}...")
             if decision.puzzle_state:
                 print(f"    🧠 解谜状态备忘: {decision.puzzle_state}")
+                puzzle_state_note = decision.puzzle_state
 
             history.append({"step": step, **decision.to_summary_dict()})
+            if decision.fast_path_rule in ("skip_icon", "skip_confirm"):
+                last_toolbar_step = step
+            elif decision.scene not in ("dialogue", "loading") or puzzle_guard:
+                last_toolbar_step = -100
+            # 只在提示刚出现时推演一次；被转场帧隔开时，交互反馈保留到成功调用模型。
+            if decision.source != "fast_path":
+                is_prompt = in_puzzle_mode and decision.scene in ("dialogue", "popup")
+                if is_prompt and not last_was_puzzle_prompt:
+                    puzzle_review_due = True
+                last_was_puzzle_prompt = is_prompt
+            if in_puzzle_mode and is_puzzle_interaction(decision):
+                puzzle_review_due = True
+            last_decision = decision
             last_action = decision.action
             last_scene = decision.scene
-            prev_pil_img = pil_img.copy()
+            if not pending_puzzle_signal:
+                prev_pil_img = pil_img
+
+            # 临派发再检查一次；这时取消仍使用原步号，恢复后重新截屏，不占步数或日志行。
+            if shortcut.requested.is_set() and decision.action != "pause_for_human":
+                step -= 1
+                continue
+            action_started = time.perf_counter()
+            action_status = "failed"
+            action_error = ""
+            try:
+                if in_puzzle_mode and not config.dry_run and is_puzzle_interaction(decision):
+                    pending_puzzle_signal, feedback_snap = capture_puzzle_interaction(ctrl, decision, pil_img, config.step_interval_sec)
+                    if feedback_snap is not None:
+                        prev_pil_img = feedback_snap
+                elif decision.action != "pause_for_human":
+                    execute_action(
+                        ctrl, decision, config.dry_run, config.step_interval_sec, config.skip_wait_sec,
+                        config.fast_skip_delay_sec, config.fast_confirm_delay_sec, config.dialogue_click_delay_sec,
+                    )
+                if decision.action == "pause_for_human":
+                    action_status = "paused"
+                elif config.dry_run:
+                    action_status = "simulated"
+                else:
+                    action_status = "completed"
+            except KeyboardInterrupt:
+                action_status = "interrupted"
+                raise
+            except Exception as exc:  # 触控可能已部分完成，不重复点击。
+                action_error = f"步骤 {step} 的 {decision.action} 未能确认完成：{exc}"
+            finally:
+                # 运行时异常和 Ctrl+C 也有本步轨迹；人工暂停后的等待不计入推进速度。
+                finished = time.perf_counter()
+                timings["action_sec"] = finished - action_started
+                # 始终保存派发前捕获的原图；被手动接管取消的动作不生成同号截图。
+                img_path = logger.save_step_image(step, pil_img, decision) if save_image else None
+                finished = time.perf_counter()
+                timings["step_sec"] = finished - t0
+                logger.append_step_trace(step, decision, timings, mse, img_path, action_status=action_status)
+                logged_steps += 1
+                active_sec += time.perf_counter() - t0
+                fast_steps += int(decision.source == "fast_path")
+                local_call_seconds.extend(
+                    timings[key] for key in ("local_vlm_sec", "local_vlm_plan_sec", "local_vlm_retry_sec") if key in timings
+                )
+                # 仅统计相邻的实际 SKIP 和确认两步，包含两次截图、识别、点击与等待。
+                if action_status == "completed" and decision.source == "fast_path":
+                    if last_skip_started is not None and decision.fast_path_rule == "skip_confirm":
+                        skip_pair_seconds.append(finished - last_skip_started)
+                    last_skip_started = t0 if decision.fast_path_rule in ("skip_icon", "cinematic_skip") else None
+                else:
+                    last_skip_started = None
+
+            if action_error:
+                help_img, help_json = logger.save_help_bundle(pil_img, action_error, list(history), guide_notes)
+                print(f"❌ {action_error}。已停止，求助包：{help_img} & {help_json}")
+                notify_human("BD2 主线 CUA 操作中断", action_error)
+                run_status = 1
+                break
 
             # 6. 处理人工接管暂停
             if decision.action == "pause_for_human":
@@ -650,103 +1134,45 @@ def main() -> int:
                 print(f"🖼️  当前标注图：{img_path}")
                 print(f"📦 求助包已保存：{help_img} & {help_json}")
                 print("!" * 60)
-                notify_human("BD2 主线 CUA 请求接管", reason)
-
                 if config.dry_run:
                     print("🧪 [DRY-RUN] 暂停状态已记录，退出干跑。")
                     break
+                notify_human("BD2 主线 CUA 请求接管", reason)
 
                 # 等待用户手动处理完毕后按回车继续
-                user_in = input("手动处理完后按 [Enter] 继续运行，输入 q 回车退出: ").strip().lower()
+                shortcut.stop()
+                try:
+                    prompt = "手动处理完后按 [Enter] 继续运行，输入 q 回车退出: "
+                    user_in = (technical_pause_input(prompt, logger.run_dir, config.max_steps, step)
+                               if technical_pause else input(prompt)).strip().lower()
+                except EOFError:
+                    print("当前无人工输入，已停在人工接管处。")
+                    break
                 if user_in == "q":
                     print("👋 已退出。")
                     break
-                guard.reset()
-                last_action = ""
-                last_scene = ""
-                prev_pil_img = None
-                in_puzzle_mode = False
-                non_puzzle_map_streak = 0
-                puzzle_local_attempts = 0
-                puzzle_total_steps = 0
-                puzzle_guide_fetched = False
-                puzzle_state_note = ""
-                pending_puzzle_signal = ""
+                shortcut.start()
+                reset_after_takeover = True
                 continue
-
-            # 7. 执行实际动作（或 Dry-Run 模拟）
-            # 若处于解谜模式且刚点击了右下角交互槽 (683, 785)，在 0.35s / 0.75s 两次快速抓拍，
-            # 防止激活成功的「发绿光 ⭕ 气泡」一闪而过被 1.0s 等待错过！
-            is_puzzle_interact = (
-                in_puzzle_mode
-                and not config.dry_run
-                and decision.action == "click"
-                and decision.x is not None
-                and decision.y is not None
-                and abs(decision.x - 683.0) <= 45.0
-                and abs(decision.y - 785.0) <= 45.0
-            )
-            if is_puzzle_interact:
-                px, py = ctrl.click_norm(decision.x, decision.y)
-                print(
-                    f"    👆 点击解谜交互键 ({px}, {py}) [norm=({decision.x:.0f}, {decision.y:.0f})]，监听绿圈 ⭕ 反馈..."
-                )
-                detected_feedback = None
-                feedback_snap = None
-                for delay_s in (0.35, 0.40):
-                    time.sleep(delay_s)
-                    try:
-                        snap_pil, _, _ = ctrl.capture()
-                        fb = detect_puzzle_feedback_bubble(pil_img, snap_pil)
-                        if fb is not None:
-                            detected_feedback = fb
-                            feedback_snap = snap_pil
-                            break
-                    except Exception:  # noqa: BLE001
-                        pass
-
-                if detected_feedback is not None:
-                    fb_kind, (fx, fy) = detected_feedback
-                    if fb_kind == "green_circle":
-                        print(
-                            f"    🟢 抓拍到激活成功信号【发绿光 ⭕ 气泡】位置 norm=({fx}, {fy})！"
-                        )
-                        pending_puzzle_signal = (
-                            f"【系统视觉强信号 🟢】刚刚点击(683,785)后，在画面 ({fx},{fy}) 处清晰抓拍到机关上方弹出"
-                            "【发绿光的白色气泡 + 绿色圆圈 ⭕（绿眼睛）】！这明确证明刚才激活的那只机关【已成功点亮】！"
-                            "请立即将其写入 puzzle_state 的「已知正确前缀」和「当前场上已点亮」，并继续去点下一只未激活的雕像！"
-                        )
-                    elif fb_kind == "red_cross":
-                        print(
-                            f"    🔴 抓拍到激活失败信号【红色 ❌ 气泡】位置 norm=({fx}, {fy})！"
-                        )
-                        pending_puzzle_signal = (
-                            f"【系统视觉强信号 ❌】刚刚点击(683,785)后，在画面 ({fx},{fy}) 处抓拍到【红色 ❌ 错误气泡】！"
-                            "说明刚才激活的机关顺序不对且整组机关已重置归零！请将其记入「失败排除」，并先重放「已知正确前缀」再试其他候选！"
-                        )
-                    # 把带有绿圈/红叉反馈的那一帧设为下一轮的【图1】，让模型亲眼看到反馈气泡
-                    if feedback_snap is not None:
-                        prev_pil_img = feedback_snap.copy()
-                    time.sleep(0.35)
-                else:
-                    time.sleep(0.25)
-            else:
-                execute_action(
-                    ctrl,
-                    decision,
-                    config.dry_run,
-                    config.step_interval_sec,
-                    skip_wait_sec=config.skip_wait_sec,
-                )
 
     except KeyboardInterrupt:
         print("\n👋 收到 Ctrl+C，已安全停止 CUA。")
+    except EOFError:
+        print("\n终端输入已关闭，助手已停止。")
+    finally:
+        shortcut.stop()
 
     print(
-        f"📊 本次统计：共 {step} 步 | DeepSeek 专家求助 {expert.expert_calls} 次 | "
+        f"📊 本次统计：已记录 {logged_steps} 步 | DeepSeek 专家求助 {expert.expert_calls} 次 | "
         f"联网搜索 {expert.search_calls} 次 | 轨迹目录: {logger.run_dir}"
     )
-    return 0
+    if logged_steps:
+        print(f"    快路径 {fast_steps}/{logged_steps} ({fast_steps / logged_steps:.1%})，平均每步 {active_sec / logged_steps:.2f}s（含动作等待）")
+    if local_call_seconds:
+        print(f"    本地 VLM 成功调用 {len(local_call_seconds)} 次，中位 {median(local_call_seconds):.2f}s")
+    if skip_pair_seconds:
+        print(f"    SKIP + 确认连续实机动作 {len(skip_pair_seconds)} 组，中位 {median(skip_pair_seconds):.2f}s")
+    return run_status
 
 
 if __name__ == "__main__":

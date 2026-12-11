@@ -115,14 +115,17 @@ class StuckGuardrail:
         self.stuck_steps: int = 0
         # 仅记录最近若干次 click / long_press 的归一化坐标
         self._recent_clicks: Deque[Tuple[float, float]] = deque(
-            maxlen=max(3, config.max_same_click_repeats)
+            maxlen=max(1, config.max_same_click_repeats)
         )
+        # 战斗和结算共用右下角槽位，只有实际识别出的按钮/回合变化才开始重新计数。
+        self._last_battle_button: Optional[str] = None
 
     def reset(self) -> None:
         """人工接管并按回车恢复后，清空停滞计数与历史点击缓存。"""
         self._prev_img = None
         self.stuck_steps = 0
         self._recent_clicks.clear()
+        self._last_battle_button = None
 
     def observe_frame(self, pil_img: Image.Image, last_action: str = "") -> Tuple[str, float]:
         """
@@ -160,15 +163,34 @@ class StuckGuardrail:
             return "escalate", mse
         return "ok", mse
 
-    def check_repeated_click(self, decision: ActionDecision) -> bool:
+    def check_repeated_click(self, decision: ActionDecision, battle_turn: Optional[int] = None) -> bool:
         """
         检查本次点击是否与最近多次点击几乎重合（陷入原地连点死循环）。
         返回 True 表示触发重复点击告警。
+
+        注意：在 `dialogue`（剧情对话）场景下，连续多次点击屏幕中下同一位置翻页本就是正常操作，
+        只要画面在持续推进（`stuck_steps < 2`）绝不误判为死循环。
         """
         if decision.action not in ("click", "long_press"):
             return False
         if decision.x is None or decision.y is None:
             return False
+
+        # 剧情对话翻页只要画面没真卡死，允许连续点同一区域推进下一句
+        if decision.scene == "dialogue" and self.stuck_steps < 2:
+            self._recent_clicks.clear()
+            return False
+
+        # 探索、开战、回合和结算共用右下槽位。只有已识别的操作发生变化才重新计数。
+        # 普通等待、动画变化、OCR 漏读均保留历史，避免无效连点通过等一帧绕开。
+        button = None
+        if battle_turn is not None:
+            button = f"TURN.{battle_turn} BATTLE"
+        elif decision.source == "fast_path" and decision.fast_path_rule in ("explore_auto", "explore_battle", "victory_leave"):
+            button = decision.fast_path_rule
+        if button is not None and button != self._last_battle_button:
+            self._recent_clicks.clear()
+            self._last_battle_button = button
 
         pt = (float(decision.x), float(decision.y))
         self._recent_clicks.append(pt)
@@ -250,14 +272,25 @@ def draw_annotated_image(
 class RunLogger:
     """管理单次运行的调试截图（支持滚动清理旧图）、JSONL 轨迹日志与最新求助包导出。"""
 
-    def __init__(self, runs_root: Path, keep_recent_screenshots: int = 50) -> None:
+    def __init__(self, runs_root: Path, keep_recent_screenshots: int = 50, *, dry_run=False) -> None:
         self.runs_root = runs_root
         # 仅保留最近 N 步截图（0 或负数表示不自动删除），避免长时间挂机撑爆磁盘
         self.keep_recent_screenshots = int(keep_recent_screenshots)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.run_dir = runs_root / ts
-        self.run_dir.mkdir(parents=True, exist_ok=True)
+        # 快速热修、并行干跑可能处于同一秒；独占新目录，避免轨迹和热修请求串线。
+        runs_root.mkdir(parents=True, exist_ok=True)
+        suffix = 0
+        while True:
+            try:
+                self.run_dir.mkdir()
+                break
+            except FileExistsError:
+                suffix += 1
+                self.run_dir = runs_root / f"{ts}_{suffix:02d}"
         self.trace_path = self.run_dir / "trace.jsonl"
+        # 并行校准时，干跑求助包只放在本轮目录，不覆盖玩家实际暂停时的截图。
+        self.help_dir = self.run_dir if dry_run else runs_root
         # 按写入顺序记录已保存的截图路径，用于 O(1) 滚动删除 50 步以前的旧图
         self._saved_images: Deque[Path] = deque()
 
@@ -278,6 +311,44 @@ class RunLogger:
                 pass
         return deleted
 
+    def save_step_image(
+        self,
+        step_idx: int,
+        pil_img: Image.Image,
+        decision: ActionDecision,
+    ) -> Path:
+        """在执行动作前保存原始分辨率的落点，按实际写入的图片数滚动清理。"""
+        annotated = draw_annotated_image(pil_img, decision, step_idx)
+        img_path = self.run_dir / f"step_{step_idx:03d}.jpg"
+        annotated.save(img_path, format="JPEG", quality=85)
+        self._saved_images.append(img_path)
+        self._prune_old_screenshots()
+        return img_path
+
+    def append_step_trace(
+        self,
+        step_idx: int,
+        decision: ActionDecision,
+        timings: dict[str, float],
+        mse: float,
+        img_path: Optional[Path],
+        action_status: str = "",
+    ) -> None:
+        """每次决策都留一条轨迹。纯等待步省略截图时，image 字段写入 JSON null。"""
+        record = {
+            "step": step_idx,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "mse": round(mse, 2),
+            "timings": {k: round(v, 3) for k, v in timings.items()},
+            "image": str(img_path) if img_path is not None else None,
+            **decision.to_summary_dict(),
+        }
+        # 记录实机、模拟或中断状态，便于区分“提出动作”和“完成动作”。
+        if action_status:
+            record["action_status"] = action_status
+        with self.trace_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
     def save_step(
         self,
         step_idx: int,
@@ -285,24 +356,11 @@ class RunLogger:
         decision: ActionDecision,
         timings: dict[str, float],
         mse: float,
-    ) -> Path:
-        """保存带准星标注的当前步图像，滚动清理 50 步以前的旧图，并追加 trace.jsonl。"""
-        annotated = draw_annotated_image(pil_img, decision, step_idx)
-        img_path = self.run_dir / f"step_{step_idx:03d}.jpg"
-        annotated.save(img_path, format="JPEG", quality=85)
-        self._saved_images.append(img_path)
-        self._prune_old_screenshots()
-
-        record = {
-            "step": step_idx,
-            "timestamp": datetime.now().isoformat(timespec="seconds"),
-            "mse": round(mse, 2),
-            "timings": {k: round(v, 3) for k, v in timings.items()},
-            "image": str(img_path),
-            **decision.to_summary_dict(),
-        }
-        with self.trace_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        save_image: bool = True,
+    ) -> Optional[Path]:
+        """兼容原有调用方式。关闭截图时仅追加轨迹，不绘图或挤占截图窗口。"""
+        img_path = self.save_step_image(step_idx, pil_img, decision) if save_image else None
+        self.append_step_trace(step_idx, decision, timings, mse, img_path)
         return img_path
 
     def save_help_bundle(
@@ -316,9 +374,8 @@ class RunLogger:
         保存固定路径的求助包（latest_help.png + latest_help.json），
         方便用户随时在对话中让我直接读取截图和上下文协同排障。
         """
-        self.runs_root.mkdir(parents=True, exist_ok=True)
-        img_path = self.runs_root / "latest_help.png"
-        json_path = self.runs_root / "latest_help.json"
+        img_path = self.help_dir / "latest_help.png"
+        json_path = self.help_dir / "latest_help.json"
         pil_img.save(img_path, format="PNG")
         payload = {
             "timestamp": datetime.now().isoformat(timespec="seconds"),

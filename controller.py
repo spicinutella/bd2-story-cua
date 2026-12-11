@@ -154,7 +154,9 @@ class PlayCoverGameController:
             raise RuntimeError("控制器尚未连接")
         width, height = self.last_size
         px, py = norm_to_pixel(x_norm, y_norm, width, height)
-        self._ctrl.post_click(px, py).wait()
+        # Maa 的作业完成后仍可能失败；只有成功才向上层报告此次点击。
+        if not self._ctrl.post_click(px, py).wait().succeeded:
+            raise RuntimeError(f"PlayCover 点击未成功 ({px}, {py})")
         return px, py
 
     def long_press_norm(
@@ -173,12 +175,15 @@ class PlayCoverGameController:
         # 限制单次长按在 150ms ~ 3000ms 之间，避免卡死触摸状态
         clamped_ms = max(150, min(3000, int(duration_ms or 800)))
 
-        self._ctrl.post_touch_down(px, py).wait()
         try:
+            # 即便按下过程异常，也要通过 finally 尝试释放触控。
+            if not self._ctrl.post_touch_down(px, py).wait().succeeded:
+                raise RuntimeError(f"PlayCover 长按未成功 ({px}, {py})")
             time.sleep(clamped_ms / 1000.0)
         finally:
             # 无论期间是否被中断，都尽量释放按压，防止游戏人物一直朝某个方向跑
-            self._ctrl.post_touch_up().wait()
+            if not self._ctrl.post_touch_up().wait().succeeded:
+                raise RuntimeError("PlayCover 释放触控未成功")
         return px, py
 
     def swipe_norm(
@@ -197,5 +202,6 @@ class PlayCoverGameController:
         p2 = norm_to_pixel(x2_norm, y2_norm, width, height)
         clamped_ms = max(150, min(2000, int(duration_ms or 400)))
 
-        self._ctrl.post_swipe(p1[0], p1[1], p2[0], p2[1], clamped_ms).wait()
+        if not self._ctrl.post_swipe(p1[0], p1[1], p2[0], p2[1], clamped_ms).wait().succeeded:
+            raise RuntimeError(f"PlayCover 滑动未成功 {p1} → {p2}")
         return p1, p2

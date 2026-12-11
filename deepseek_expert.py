@@ -33,15 +33,18 @@ def _build_expert_system_prompt(story_mode: str, battle_mode: str) -> str:
 
 ### 坐标系与安全规则
 - 坐标系为归一化 [0, 1000]（左上角 0,0；右下角 1000,1000）。
+- VICTORY 是 battle_result。出现右下「离开」时，用当前按钮文字中心换算归一化坐标，标准布局约 (879,920)，距底边约 8%。DEFEAT 时暂停交给玩家。
 - BD2 箱庭交互优先级与固定坐标（极其重要，不要猜错）：
-  0. **误入路人 NPC 闲聊聚焦模式立刻返回**：如果小地图、右上角主线栏、右下角冲刺轮盘全部隐藏，**左上角出现单独的 `<` 返回箭头（约 `108, 63`）**、角色与 NPC 脚下有发光圈、右下角只剩孤立的 `💬` 气泡，说明误入了路人闲聊模式，**必须立刻点击左上角 `<` 返回键 `(108, 63)`** 退回地图再自动寻路（不要点 `💬` 气泡重复闲聊）。
-  1. **高度优先自动寻路**：右上角带黄色菱形与「主线」文字的任务栏恒在 **`(810, 165)`**。只要角色刚点过互动却没推进、或者不确定是否在正确目标旁，**优先点 `(810, 165)` 自动寻路**，避免原地反复跟无关物件互动！
-  2. **明确主线互动**：仅当画面浮现与当前主线一致的「黑底椭圆条 + 黄色菱形 + 白色文字」互动选项（如 `◆ 魔石?`、`◆ 调查`）且尚未重复失败时，点击该文字条中心；或者只要右下角固定交互槽位 **`(683, 785)`** 亮起**白色感叹号 `(!)` / 手掌 `🖐️` / 对话 `...` / 放下 `⬇️`** 图标，必须点击 **`(683, 785)`** 激活交互（右侧 `855, 785` 是冲刺靴子绝不是交互或放下键）。
-  3. 顺序解谜机关（`scene="puzzle"`）：注意观察**左上角小地图的黄色/橙色圆形范围圈**确定解谜方位，不要反复点右上角寻路；**点击雕像本体只会走过去、不会激活**——只要走到雕像旁且 `(683, 785)` 亮起感叹号 `(!)`，必须先点 `(683, 785)` 启动，再点下一只雕像走过去！**激活成功标志**：切勿把白猫本身的白色材质当成已点亮，真正点对后该雕像上方会**一直亮着发绿光的白色气泡 + 绿色圆圈 `⭕`（绿眼睛）**，头上没绿圈就说明未激活，绿圈全消失说明已重置！**前缀重置规律**：若第 1 只成功（头顶一直亮绿圈 `⭕`）、第 2 只失败重置，下一轮必须先重按已确认的第 1 只，再试未排除的第 3 只！搬运挡路木桶：点 `(683, 785)` 举起 → 点开阔空地移动 → 再点 `(683, 785)` 放下 → 点 `(810, 165)` 自动寻路。跳过/转场等待设为 `1.0` 秒。
+  0. **先判断是否为强制教学蒙版**：如果全屏压暗、只高亮唯一一张卡片/按钮或出现**白色手指指针（👉/👆）**指向某处，这是**强制教学锁定**（此时 `<` 返回键无效），**必须直接点击高亮区域/白手指指向的目标中心**，绝不要点左上角 `<`！只有在**非压暗教学状态**下误入背包/伙伴菜单或路人 NPC 闲聊聚焦模式，才点击左上角 `<` 返回键（约 `50~108, 55~70`）退出。
+  1. **高度优先自动寻路**：右上角主线任务栏**第二行白色任务名文字**按当前画面的文字中心定位，标准布局约 **`(835, 185)`**（**切勿点高了误触顶部 `y≈65` 的背包/伙伴图标！**）。只要没有匹配当前主线的黑底互动文字条，或刚点过互动却没推进，**优先点当前帧已看清的任务文字自动寻路**，避免原地反复跟无关物件互动！
+  2. **明确主线互动**：当画面浮现与当前主线一致的「黑底椭圆条 + 黄色菱形 + 白色文字」互动选项（如 `◆ 德温士兵尸体`、`◆ 魔石?`）且尚未重复失败时，点击该文字条中心；或者只要右下角固定交互槽位 **`(683, 785)`** 亮起**白色感叹号 `(!)` / 手掌 `🖐️` / 对话 `...` / 放下 `⬇️`** 图标，必须点击 **`(683, 785)`** 激活交互（右侧 `855, 785` 是冲刺靴子绝不是交互或放下键）。
+  3. 顺序解谜机关（`scene="puzzle"`）：注意观察**左上角小地图的黄色/橙色圆形范围圈**确定解谜方位，不要反复点右上角寻路；**点击雕像本体只会走过去、不会激活**——只要走到雕像旁且 `(683, 785)` 亮起感叹号 `(!)`，必须先点 `(683, 785)` 启动，再点下一只雕像走过去！**激活成功标志**：切勿把白猫本身的白色材质当成已点亮，真正点对后该雕像上方会**一直亮着发绿光的白色气泡 + 绿色圆圈 `⭕`（绿眼睛）**，头上没绿圈就说明未激活，绿圈全消失说明已重置！**前缀重置规律**：若第 1 只成功（头顶一直亮绿圈 `⭕`）、第 2 只失败重置，下一轮必须先重按已确认的第 1 只，再试未排除的第 3 只！搬运挡路木桶：点 `(683, 785)` 举起 → 点开阔空地移动 → 再点 `(683, 785)` 放下 → 点可见任务文字自动寻路。跳过/转场等待设为 `1.0` 秒。
+- 地图小地图、货币和任务栏仍在时，角色短台词会自行消失，等待即可。只有看见剧情工具栏上的跳过双箭头才点。误入消耗品页只点左上返回。
+- 普通地图遇到带箱盖、锁扣的未开宝箱，点箱体走近；角色贴箱且手掌亮起时交互一次。箱子已开、受阻或要求钥匙时继续主线；挂灯和场景木箱不作为拾取目标。
 - 剧情偏好：{story_mode}（skip 表示尽量跳过剧情，read 表示正常推进）。
 - 战斗偏好：{battle_mode}（auto 表示普通小怪可自动开打，pause 表示布阵即交给玩家）。
 - **严禁消费红线**：任何抽卡、商店购买、消费钻石、分解装备界面，必须返回 `scene: "shop_or_gacha"` 与 `action: "pause_for_human"`。
-- 如果判断确实需要玩家手动微调九宫格站位、打高难 Boss 或手动操作复杂谜题，请返回 `action: "pause_for_human"`，并把查到的清晰解法写在 `pause_reason` 与 `guide_note` 中。
+- 需要玩家调整站位、打高难 Boss 或手动解谜时返回 `pause_for_human`，在 `pause_reason` 说明。只有机关线索或解法写入 `guide_note`；普通按钮的坐标只对当前画面有效。
 
 ### 严格输出单个 JSON 对象
 {{
@@ -116,18 +119,35 @@ class DeepSeekExpertClient:
         except Exception as exc:  # noqa: BLE001
             return False, f"DeepSeek API 连通检测失败：{exc}"
 
+    @staticmethod
+    def _build_targeted_bd2_query(query: str) -> str:
+        """
+        构造定向检索《棕色尘埃2》高信噪比中文攻略站（GameKee / 巴哈姆特）的搜索词，
+        避免泛搜返回无关的角色配队或广告贴。
+        """
+        base = query.strip()
+        # 若关键词未包含游戏名，自动补上“棕色尘埃2”
+        if "棕色" not in base and "brown dust" not in base.lower() and "bd2" not in base.lower():
+            base = f"棕色尘埃2 {base}"
+        # 若用户/模型未手动写 site:，优先定向到 GameKee 与巴哈姆特
+        if "site:" not in base.lower():
+            targeted = f"site:gamekee.com OR site:forum.gamer.com.tw {base}"
+            return targeted[:126]
+        return base[:126]
+
     def search_guide(self, query: str, ori_question: str = "") -> Tuple[bool, str]:
         """
         使用 DeepSeek 联网搜索查询《棕色尘埃2》主线攻略。
 
         策略：
-        1. 优先调用轻量快速的 `POST /v1/tools/search` 获取原始搜索摘要；
-        2. 若该端点不可用或未返回有效内容，自动回退到 `deepseek-flash` + `deepseek_web_search`。
+        1. 优先调用 `POST /v1/tools/search` 定向检索 GameKee / 巴哈姆特（高信噪比、~0.4s）；
+        2. 若定向站无结果，自动回退一次通用中文搜索；
+        3. 若独立搜索端点不可用，回退到 `deepseek-flash` + `deepseek_web_search` 总结攻略。
         """
         if not self.is_configured:
             return False, "未启用 DeepSeek，无法联网搜索"
 
-        if self.search_calls >= self.config.max_search_calls:
+        if self.config.max_search_calls > 0 and self.search_calls >= self.config.max_search_calls:
             return (
                 False,
                 f"已达到单次运行最大联网搜索上限 ({self.config.max_search_calls} 次)",
@@ -139,42 +159,47 @@ class DeepSeekExpertClient:
 
         self.search_calls += 1
 
-        # 路径 1：优先尝试 DeepSeek 独立 Search API（最便宜、响应最快）
+        # 路径 1：先定向搜 GameKee / 巴哈姆特，若无命中再回退泛搜
         search_url = f"{self.config.deepseek_base_url}/v1/tools/search"
-        try:
-            resp = self.session.post(
-                search_url,
-                headers=self._headers(),
-                json={
-                    "query": clean_query,
-                    "count": 5,
-                    "ori_question": ori_question[:200] if ori_question else clean_query,
-                    "need_content": False,
-                },
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                # 兼容多种返回键名（results / data / items）
-                items = (
-                    data.get("results")
-                    or data.get("data")
-                    or data.get("items")
-                    or []
+        targeted_query = self._build_targeted_bd2_query(clean_query)
+        candidate_queries = [targeted_query]
+        if targeted_query != clean_query:
+            candidate_queries.append(clean_query)
+
+        for q_try in candidate_queries:
+            try:
+                resp = self.session.post(
+                    search_url,
+                    headers=self._headers(),
+                    json={
+                        "query": q_try,
+                        "count": 5,
+                        "ori_question": ori_question[:200] if ori_question else clean_query,
+                        "need_content": False,
+                    },
+                    timeout=20,
                 )
-                if isinstance(items, list) and items:
-                    lines = []
-                    for idx, item in enumerate(items[:4], start=1):
-                        title = str(item.get("title", "")).strip()
-                        snippet = str(
-                            item.get("summary") or item.get("snippet") or ""
-                        ).strip()
-                        if title or snippet:
-                            lines.append(f"{idx}. {title}: {snippet[:220]}")
-                    if lines:
-                        return True, "\n".join(lines)[:900]
-        except Exception:  # noqa: BLE001 - 失败时平滑回退到对话式联网搜索
-            pass
+                if resp.status_code == 200:
+                    data = resp.json()
+                    items = (
+                        data.get("results")
+                        or data.get("data")
+                        or data.get("items")
+                        or []
+                    )
+                    if isinstance(items, list) and items:
+                        lines = []
+                        for idx, item in enumerate(items[:4], start=1):
+                            title = str(item.get("title", "")).strip()
+                            snippet = str(
+                                item.get("summary") or item.get("snippet") or ""
+                            ).strip()
+                            if title or snippet:
+                                lines.append(f"{idx}. {title}: {snippet[:220]}")
+                        if lines:
+                            return True, "\n".join(lines)[:900]
+            except Exception:  # noqa: BLE001 - 失败时平滑尝试下一候选或回退
+                continue
 
         # 路径 2：回退到 deepseek-flash + 服务端 deepseek_web_search 工具总结攻略
         chat_url = f"{self.config.deepseek_base_url}/chat/completions"
@@ -190,7 +215,7 @@ class DeepSeekExpertClient:
                     "messages": [
                         {
                             "role": "system",
-                            "content": "你是《棕色尘埃2》攻略助手。请联网搜索并用 3~5 条极简中文要点回答通关/解谜步骤，不要废话。",
+                            "content": "你是《棕色尘埃2》主线攻略助手。请优先检索 GameKee Wiki 与巴哈姆特哈啦板的准确攻略，用 3~5 条极简中文要点回答通关/解谜顺序或密码，不要废话。",
                         },
                         {
                             "role": "user",
@@ -201,7 +226,7 @@ class DeepSeekExpertClient:
                 timeout=self.config.deepseek_timeout_sec,
             )
             resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"].strip()
+            content = (resp.json()["choices"][0]["message"].get("content") or "").strip()
             return True, content[:900]
         except Exception as exc:  # noqa: BLE001
             return False, f"DeepSeek 联网搜索失败：{exc}"
@@ -210,7 +235,7 @@ class DeepSeekExpertClient:
         """检查是否满足专家调用次数上限与冷却时间要求。"""
         if not self.is_configured:
             return False, "未配置或已禁用 DeepSeek 专家"
-        if self.expert_calls >= self.config.max_expert_calls:
+        if self.config.max_expert_calls > 0 and self.expert_calls >= self.config.max_expert_calls:
             return (
                 False,
                 f"已达到单次运行最大云端专家求助次数上限 ({self.config.max_expert_calls} 次)",
@@ -241,14 +266,25 @@ class DeepSeekExpertClient:
         """
         allowed, reason = self.can_consult_expert()
         if not allowed:
-            return ActionDecision(
-                scene=local_decision.scene if local_decision else "unknown",
-                thought=f"无法升级至 DeepSeek 专家：{reason}",
-                confidence=0.0,
-                action="pause_for_human",
-                pause_reason=f"本地模型不确定且{reason}，已暂停等待人工处理",
-                source="guardrail",
-            )
+            # 如果仅仅是处于短冷却期（例如还剩 0.6s），直接等待冷却结束即可，绝不要大动干戈暂停叫人工
+            if "冷却中" in reason and self._last_expert_ts > 0:
+                remain = max(
+                    0.0,
+                    self.config.min_expert_interval_sec
+                    - (time.monotonic() - self._last_expert_ts),
+                )
+                if 0.0 < remain <= self.config.min_expert_interval_sec + 1.0:
+                    time.sleep(remain)
+                    allowed, reason = self.can_consult_expert()
+            if not allowed:
+                return ActionDecision(
+                    scene=local_decision.scene if local_decision else "unknown",
+                    thought=f"无法升级至 DeepSeek 专家：{reason}",
+                    confidence=0.0,
+                    action="pause_for_human",
+                    pause_reason=f"本地模型不确定且{reason}，已暂停等待人工处理",
+                    source="guardrail",
+                )
 
         # 若明确传入了攻略搜索词（典型场景：本地模型解谜试错多次失败），先跑轻量搜索拿攻略
         fetched_guide = ""
@@ -262,8 +298,8 @@ class DeepSeekExpertClient:
 
         data_url = encode_image_to_data_url(
             pil_img,
-            max_width=self.config.image_max_width,
-            quality=self.config.jpeg_quality,
+            max_width=self.config.expert_image_max_width,
+            quality=self.config.expert_jpeg_quality,
         )
 
         # 汇总发给专家的上下文信息

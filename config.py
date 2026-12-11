@@ -92,10 +92,10 @@ class CUAConfig:
     omlx_model: str = "Qwen4-35B-A3B-Uncensored-MLX-AD-4bit"
     omlx_timeout_sec: float = 45.0
     omlx_temperature: float = 0.1
-    omlx_max_tokens: int = 768
+    omlx_max_tokens: int = 220  # 常规步仅生成动作所需字段
     omlx_enable_thinking: bool = False  # 常规对话/寻路关闭长思维链，保持 2~4 秒快节奏
-    omlx_puzzle_enable_thinking: bool = True  # 解谜模式自动开启深度思考，让 Qwen4 有时间做前缀排除推理
-    omlx_puzzle_max_tokens: int = 4096  # 解谜深度思考模式留足 4096 token，防止思考过程耗尽上限
+    omlx_puzzle_enable_thinking: bool = True  # 仅在需要判断机关顺序、反馈或停滞时开启深度思考
+    omlx_puzzle_max_tokens: int = 2048  # 深思步单独限额，耗尽时仍可无思考重试
     omlx_puzzle_timeout_sec: float = 120.0  # 解谜深度思考模式放宽单步超时时间
     omlx_send_thinking_kwarg: bool = True  # 是否向后端发送 chat_template_kwargs.enable_thinking（非 oMLX/vLLM 后端可设为 False）
 
@@ -105,9 +105,9 @@ class CUAConfig:
     deepseek_model: str = "deepseek-flash"
     deepseek_timeout_sec: float = 60.0
     enable_expert: bool = True  # 是否启用 DeepSeek Flash 专家升级与联网搜索
-    max_expert_calls: int = 15  # 单次运行最多求助专家次数，防费用失控
-    max_search_calls: int = 10  # 单次运行最多联网搜索次数
-    min_expert_interval_sec: float = 10.0  # 两次专家调用最小冷却间隔（秒）
+    max_expert_calls: int = 0  # 单次运行专家求助总次数上限（0 表示不限制，仅靠冷却防高频刷屏）
+    max_search_calls: int = 0  # 单次运行联网搜索总次数上限（0 表示不限制）
+    min_expert_interval_sec: float = 10.0  # 两次专家调用最小冷却间隔（秒），防止异常死循环连刷
 
     # === 3. PlayCover MaaTools 配置 ===
     playcover_address: str = "127.0.0.1:1717"
@@ -120,21 +120,21 @@ class CUAConfig:
     dry_run: bool = False  # True 时只截屏、决策与画准星，不真正点击游戏
 
     # === 5. 图像压缩、双图对比与循环节奏 ===
-    image_max_width: int = 1280  # 当前帧发给视觉模型的最大宽度（16:9 对应 1280x720）
-    jpeg_quality: int = 82  # 当前帧 JPEG 压缩质量
-    enable_dual_frame_compare: bool = True  # 同时附带上一帧缩略图与当前帧对比，直观判断上一步是否生效
-    prev_image_max_width: int = 640  # 上一帧参考图缩放宽度（极省视觉 Token，不影响当前帧坐标系）
-    prev_jpeg_quality: int = 70  # 上一帧参考图 JPEG 质量
+    image_max_width: int = 960  # 当前帧等比缩放，16:9 对应 960x540
+    jpeg_quality: int = 78  # 当前帧 JPEG 压缩质量
+    enable_dual_frame_compare: bool = True  # 保留旧总开关；关闭时任何模式都只发当前帧
+    prev_image_max_width: int = 480  # 上一帧只作变化参考，点击仍以当前帧为准
+    prev_jpeg_quality: int = 65  # 上一帧参考图 JPEG 质量
     step_interval_sec: float = 1.0  # 每次点击后等待画面响应的基础间隔（秒）
     skip_wait_sec: float = 1.0  # 跳过剧情/弹窗/转场时的等待上限（秒）
     keep_recent_screenshots: int = 50  # 滚动保留最近多少步的截图，超出自动删除旧图
     max_steps: int = 0  # 最大执行步数，0 表示不限制直到手动退出或暂停
-    history_window: int = 20  # 常规场景发给模型的近期文本历史步数（20 步）
+    history_window: int = 8  # 常规场景只带近期动作，避免重复上下文
 
     # === 6. 护栏、解谜试错与停滞检测阈值 ===
     escalate_confidence_threshold: float = 0.65  # 常规场景低于该置信度自动升级请教 DeepSeek
     puzzle_escalate_confidence_threshold: float = 0.40  # 解谜场景放宽阈值，先让本地模型大胆穷举试错
-    puzzle_history_window: int = 100  # 解谜场景保留 100 步文本历史记忆，完整记住整轮穷举轨迹
+    puzzle_history_window: int = 40  # 除最近动作外，另传完整的机关状态备忘
     max_local_puzzle_attempts: int = 36  # 本地 Qwen4 穷举解谜预算（覆盖 3^3=27 步及走位/提示余量），超限再叫 DeepSeek
     max_puzzle_total_steps: int = 60  # 查攻略后累计超过总步数仍未解开，安全暂停交由人工
     stuck_mse_threshold: float = 12.0  # 64x36 灰度帧均方误差低于此值视为画面几乎未动
@@ -143,9 +143,25 @@ class CUAConfig:
     max_same_click_repeats: int = 3  # 连续点同一坐标区域几次触发防死循环保护
     same_click_radius_norm: float = 25.0  # 归一化坐标 0~1000 内视为“同一位置”的半径
 
-    # === 7. 路径配置 ===
+    # === 7. 路径与攻略库配置 ===
     mfabd2_root: Path = field(default_factory=resolve_default_mfabd2_root)
     runs_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "runs")
+    knowledge_builtin_path: Path = field(
+        default_factory=lambda: PROJECT_ROOT / "knowledge" / "story_puzzles.json"
+    )
+    knowledge_learned_path: Path = field(
+        default_factory=lambda: PROJECT_ROOT / "knowledge" / "learned_puzzles.json"
+    )
+    enable_knowledge_base: bool = True  # 是否启用本地全章节解谜攻略库毫秒级查表
+
+    # 新配置放在末尾，旧代码按位置构造 CUAConfig 时仍能沿用原有字段顺序。
+    dual_frame_mode: str = "adaptive"  # adaptive 按解谜/停滞选图，always 总是附上可用上一帧，off 关闭
+    fast_skip_delay_sec: float = 0.40  # 点 SKIP 后留时间显示跳过确认框
+    fast_confirm_delay_sec: float = 0.55  # 确认跳过后留时间完成转场
+    dialogue_click_delay_sec: float = 0.45  # 普通对话翻页后的短等待
+    save_fast_wait_screenshots: bool = False  # 等待仍写 trace，默认省略重复截图
+    expert_image_max_width: int = 1280  # 云端解决疑难画面时保留原有截图细节
+    expert_jpeg_quality: int = 82  # 专家截图的压缩质量独立于本地快速模式
 
     @classmethod
     def from_env(cls, env_path: Optional[Path] = None) -> "CUAConfig":
@@ -195,6 +211,7 @@ class ActionDecision:
     puzzle_state: str = ""  # 解谜结构化备忘（记录已知正确前缀、已排除失败分支、当前亮灯进度与回放计划）
     source: str = "local"  # 决策来源标记："fast_path" | "local" | "deepseek_expert" | "guardrail"
     raw_text: str = ""  # 原始模型回复文本，便于排查日志
+    fast_path_rule: str = ""  # 记录命中的本地规则，执行层据此选择等待时间
 
     def to_summary_dict(self) -> dict:
         """导出为简洁字典，用于写入 trace.jsonl 与构造历史上下文。"""
@@ -213,6 +230,8 @@ class ActionDecision:
             "guide_note": self.guide_note,
             "puzzle_state": self.puzzle_state,
         }
+        if self.fast_path_rule:
+            result["fast_path_rule"] = self.fast_path_rule
         # 仅在解析失败或置信度为 0 时记录前 300 字原始回复，便于快速排障
         if self.confidence == 0.0 and self.raw_text:
             result["raw_preview"] = self.raw_text[:300]

@@ -51,6 +51,25 @@ class TestCoordinateMapping(unittest.TestCase):
         self.assertEqual(norm_to_pixel(-50, 1200, 1280, 720), (0, 719))
         self.assertEqual(norm_to_pixel(1500, -10, 1920, 1080), (1919, 0))
 
+    def test_unsuccessful_touch_is_not_a_completed_action(self) -> None:
+        from unittest.mock import MagicMock
+        from controller import PlayCoverGameController
+
+        # 设备报告失败时，上层必须能区分“已尝试”和“已完成”，长按始终尝试释放。
+        ctrl = PlayCoverGameController("127.0.0.1:1717", "test")
+        ctrl._ctrl = MagicMock()
+        ctrl._ctrl.post_click.return_value.wait.return_value.succeeded = False
+        ctrl._ctrl.post_swipe.return_value.wait.return_value.succeeded = False
+        ctrl._ctrl.post_touch_down.return_value.wait.return_value.succeeded = False
+        ctrl._ctrl.post_touch_up.return_value.wait.return_value.succeeded = True
+        with self.assertRaises(RuntimeError):
+            ctrl.click_norm(500, 500)
+        with self.assertRaises(RuntimeError):
+            ctrl.swipe_norm(100, 200, 300, 400)
+        with self.assertRaises(RuntimeError):
+            ctrl.long_press_norm(500, 500)
+        ctrl._ctrl.post_touch_up.assert_called_once()
+
 
 class TestDecisionParsingAndSafety(unittest.TestCase):
     """测试模型输出解析与防误消费安全红线。"""
@@ -145,6 +164,16 @@ class TestProxyIsolationAndRateLimits(unittest.TestCase):
         self.assertEqual(dec.action, "click")
 
     def test_expert_rate_limit_and_cap(self) -> None:
+        # 1. 默认配置不设总次数硬上限（0 = 不限），长时间持续运行后仍可正常求助（仅受冷却保护）
+        default_cfg = CUAConfig(deepseek_api_key="sk-test-dummy")
+        self.assertEqual(default_cfg.max_expert_calls, 0)
+        self.assertEqual(default_cfg.max_search_calls, 0)
+        unlimited_expert = DeepSeekExpertClient(default_cfg)
+        unlimited_expert.expert_calls = 100
+        unlimited_expert._last_expert_ts = 100.0
+        self.assertTrue(unlimited_expert.can_consult_expert(now=120.0)[0])
+
+        # 2. 若用户显式设置了正数上限，冷却与上限仍按预期生效
         cfg = CUAConfig(
             deepseek_api_key="sk-test-dummy",
             max_expert_calls=2,
@@ -163,7 +192,7 @@ class TestProxyIsolationAndRateLimits(unittest.TestCase):
         # 12 秒后冷却解除
         self.assertTrue(expert.can_consult_expert(now=112.0)[0])
 
-        # 达到调用次数上限后拒绝继续花钱
+        # 达到显式上限后拒绝继续调用
         expert.expert_calls = 2
         ok_cap, msg_cap = expert.can_consult_expert(now=200.0)
         self.assertFalse(ok_cap)
@@ -219,6 +248,47 @@ class TestStuckGuardrail(unittest.TestCase):
         self.assertFalse(guard.check_repeated_click(d2))
         self.assertTrue(guard.check_repeated_click(d3))
 
+    def test_dialogue_repeated_clicks_do_not_false_trigger_when_advancing(self) -> None:
+        # 剧情对话连点同一区域翻页，只要画面没有卡死（stuck_steps < 2），不应误报死循环
+        cfg = CUAConfig(max_same_click_repeats=3, same_click_radius_norm=25.0)
+        guard = StuckGuardrail(cfg)
+        guard.stuck_steps = 0
+        for _ in range(6):
+            dec = ActionDecision(scene="dialogue", action="click", x=500, y=930)
+            self.assertFalse(guard.check_repeated_click(dec))
+
+        # 若剧情画面真的完全卡住（stuck_steps >= 2），连续 3 次同点仍应正常触发保护
+        guard.stuck_steps = 2
+        self.assertFalse(guard.check_repeated_click(ActionDecision(scene="dialogue", action="click", x=500, y=930)))
+        self.assertFalse(guard.check_repeated_click(ActionDecision(scene="dialogue", action="click", x=500, y=930)))
+        self.assertTrue(guard.check_repeated_click(ActionDecision(scene="dialogue", action="click", x=500, y=930)))
+
+    def test_battle_rounds_and_victory_share_a_button_position(self) -> None:
+        guard = StuckGuardrail(CUAConfig(max_same_click_repeats=3))
+        battle = ActionDecision(scene="battle_prep", action="click", x=879, y=920)
+        wait = ActionDecision(scene="battle_prep", action="wait")
+        leave = ActionDecision(scene="battle_result", source="fast_path", fast_path_rule="victory_leave",
+                               action="click", x=878.1, y=920.8)
+        # 第115–126步：各回合切换和首次结算离开均有效，中间的等待不构成点击。
+        for turn in (1, 3):
+            self.assertFalse(guard.check_repeated_click(battle, turn))
+            for _ in range(4):
+                self.assertFalse(guard.check_repeated_click(wait))
+        self.assertFalse(guard.check_repeated_click(leave))
+        self.assertFalse(guard.check_repeated_click(leave))
+        self.assertFalse(guard.check_repeated_click(wait))
+        self.assertTrue(guard.check_repeated_click(leave))
+
+    def test_wait_and_missing_ocr_do_not_release_a_stuck_battle_button(self) -> None:
+        guard = StuckGuardrail(CUAConfig(max_same_click_repeats=3))
+        battle = ActionDecision(scene="battle_prep", action="click", x=879, y=920)
+        # 第二次 OCR 漏读，不把等待、模型自述或漏读视作回合变化。
+        self.assertFalse(guard.check_repeated_click(battle, 3))
+        self.assertFalse(guard.check_repeated_click(battle))
+        self.assertFalse(guard.check_repeated_click(ActionDecision(action="wait")))
+        self.assertTrue(guard.check_repeated_click(battle, 3))
+        self.assertFalse(guard.check_repeated_click(battle, 5))
+
 
 class TestScreenshotRetentionAndWaitCap(unittest.TestCase):
     """测试 50 步滚动删除旧截图与跳过等待上限（1.0s）。"""
@@ -242,6 +312,26 @@ class TestScreenshotRetentionAndWaitCap(unittest.TestCase):
             # 轻量的文本轨迹 trace.jsonl 应完整保留全部 55 条记录
             trace_lines = logger.trace_path.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(trace_lines), 55)
+
+    def test_fast_wait_trace_preserves_last_click_image(self) -> None:
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = RunLogger(Path(tmp), keep_recent_screenshots=1)
+            frame = Image.new("RGB", (64, 36))
+            click = ActionDecision(scene="dialogue", action="click", x=940, y=50)
+            click_image = logger.save_step(1, frame, click, {}, 0)
+            # 快速等待应保留时间与场景，也不应编码 JPEG 或挤掉上一张点击图。
+            wait = ActionDecision(scene="dialogue", action="wait", source="fast_path")
+            with patch("guardrails.draw_annotated_image") as draw:
+                self.assertIsNone(logger.save_step(2, frame, wait, {}, 0, save_image=False))
+                draw.assert_not_called()
+            records = [json.loads(line) for line in logger.trace_path.read_text().splitlines()]
+            self.assertEqual([record["step"] for record in records], [1, 2])
+            self.assertIsNone(records[1]["image"])
+            self.assertEqual(list(logger.run_dir.glob("*.jpg")), [click_image])
 
     def test_non_battle_wait_capped_to_1s(self) -> None:
         from unittest.mock import patch
@@ -270,9 +360,10 @@ class TestScreenshotRetentionAndWaitCap(unittest.TestCase):
         from unittest.mock import MagicMock
 
         cfg = CUAConfig()
-        # 验证常规 20 步、解谜 100 步及默认开启双图对比
-        self.assertEqual(cfg.history_window, 20)
-        self.assertEqual(cfg.puzzle_history_window, 100)
+        # 常规保留最近 8 步，解谜保留 40 步并由路由按需选择上一帧。
+        self.assertEqual(cfg.history_window, 8)
+        self.assertEqual(cfg.puzzle_history_window, 40)
+        self.assertEqual(cfg.dual_frame_mode, "adaptive")
         self.assertTrue(cfg.enable_dual_frame_compare)
 
         client = LocalQwenClient(cfg)
@@ -421,6 +512,61 @@ class TestScreenshotRetentionAndWaitCap(unittest.TestCase):
         self.assertEqual(calls["n"], 2)
         self.assertEqual(size, (1280, 720))
         self.assertEqual(pil_img.size, (1280, 720))
+
+
+class TestKnowledgeBaseAndTargetedSearch(unittest.TestCase):
+    """测试全章节本地攻略库加载、匹配、自动沉淀与 DeepSeek 定向攻略检索。"""
+
+    def test_builtin_story_puzzles_loaded_and_matched(self) -> None:
+        import tempfile
+        from knowledge_base import StoryKnowledgeBase
+
+        cfg = CUAConfig()
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = StoryKnowledgeBase(
+                builtin_path=cfg.knowledge_builtin_path,
+                learned_path=Path(tmp) / "learned_puzzles.json",
+            )
+            n_builtin, n_learned = kb.stats
+            self.assertGreaterEqual(n_builtin, 15)
+            self.assertEqual(n_learned, 0)
+
+            # 测试多个代表性章节关键词精准命中
+            hits_cat = kb.lookup("Ⅰ 主线 依次启动魔力装置")
+            self.assertTrue(any("猫" in e.solution for e in hits_cat))
+
+            hits_pw = kb.lookup("杰登之门 纠察队室 输入密码")
+            self.assertTrue(any("123" in e.solution for e in hits_pw))
+
+            hits_safe = kb.lookup("夏日骑士 保险箱")
+            self.assertTrue(any("08175" in e.solution for e in hits_safe))
+
+            # 测试自动沉淀持久化与重新加载
+            added = kb.record_learned("第20章夜世界新机关", "先点左柱再点右柱即可开门")
+            self.assertTrue(added)
+            # 重复写入相同内容应自动去重
+            self.assertFalse(kb.record_learned("第20章夜世界新机关", "先点左柱再点右柱即可开门"))
+
+            kb2 = StoryKnowledgeBase(
+                builtin_path=cfg.knowledge_builtin_path,
+                learned_path=Path(tmp) / "learned_puzzles.json",
+            )
+            self.assertEqual(kb2.stats[1], 1)
+            hits_new = kb2.lookup("第20章夜世界新机关")
+            self.assertTrue(any("左柱" in e.solution for e in hits_new))
+
+            # 升级前存下的战斗坐标应保留在原文件，按同一任务查询时只取机关解法。
+            kb2.record_learned("第20章夜世界新机关", "战前请点击右下按钮，坐标约为 (852,562)", puzzle_type="battle_prep")
+            kb2.record_learned("第20章夜世界新机关", "领取探索按钮在右下区域，坐标 (551,746)", puzzle_type="popup")
+            self.assertEqual(kb2.stats[1], 3)
+            hits = kb2.lookup("第20章夜世界新机关", max_results=10)
+            self.assertEqual([e.solution for e in hits if e.source == "learned"], ["先点左柱再点右柱即可开门"])
+
+    def test_targeted_bd2_search_query_prefers_wiki_and_forum(self) -> None:
+        q = DeepSeekExpertClient._build_targeted_bd2_query("依次启动魔力装置 顺序 攻略")
+        self.assertIn("site:gamekee.com", q)
+        self.assertIn("site:forum.gamer.com.tw", q)
+        self.assertIn("棕色尘埃2", q)
 
 
 if __name__ == "__main__":
