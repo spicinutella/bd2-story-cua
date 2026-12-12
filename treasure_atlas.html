@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BD2 Treasure Atlas · 收集图鉴</title>
+<style>
+:root{--ink:#172e34;--hint:#596c70;--green:#107460;--gold:#9a5711;--line:#dedfd9;--paper:#f6f5f0}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1100px,94%);margin:auto;padding-bottom:5rem}
+header,.toolbar,.name,.numbers,.legend,.meta,.pills,.record,summary{display:flex;align-items:center;gap:12px}
+header,.toolbar,summary{justify-content:space-between}
+header{padding:24px 0;font-size:13px;color:var(--hint)}
+.brand{font-size:15px;font-weight:750;letter-spacing:.04em;color:var(--ink)}
+.brand svg{vertical-align:-9px;margin-right:9px}
+.hero{position:relative;isolation:isolate;background:linear-gradient(103deg,#122e34,#0e4846);color:white;border-radius:18px;padding:34px 42px;overflow:hidden}
+.rose{position:absolute;right:-42px;top:-90px;z-index:-1;color:#d7b976;width:430px;opacity:.36}
+small,.sub,.hint{font-size:13px;color:var(--hint)}
+.tag{font:600 11px ui-monospace,monospace;color:#ede0a9;letter-spacing:.2em}
+h1{font-size:clamp(27px,4vw,40px);margin:4px 0 17px;letter-spacing:.03em}
+.numbers{gap:clamp(22px,6vw,70px);flex-wrap:wrap}
+.numbers b{font-size:30px;font-weight:600;line-height:1.2;display:block}
+.numbers small,.hero .hint{color:#c2dcd7}
+.hero .hint{margin-top:16px}
+.hero strong{font-size:17px;color:#b7d5cd;font-weight:400}
+.toolbar{flex-wrap:wrap;margin:30px 0 16px}
+h2{font-size:20px;margin:0}
+button{cursor:pointer;font:inherit;color:var(--hint);font-weight:550;border:1px solid var(--line);border-radius:8px;padding:7px 13px;background:white}
+button:hover,summary:hover{background:#f0f5f2}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+.pills{gap:6px;flex-wrap:wrap;font-size:13px}
+details.chapter{background:white;border:1px solid var(--line);border-radius:13px;margin:10px 0;overflow:hidden}
+details[open].chapter{border-color:#b9ccc4;box-shadow:0 4px 12px #11221508}
+summary{list-style:none;cursor:pointer;padding:18px 22px}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"";width:7px;height:7px;transform:rotate(45deg);border:solid var(--hint);border-width:0 1.6px 1.6px 0;margin:0 3px 4px 2px}
+details[open]>summary:after{transform:rotate(225deg);margin-top:7px}
+.num{font:600 14px ui-monospace,monospace;background:#edf1ee;color:#375d59;border-radius:9px;padding:8px 10px}
+.name{flex:1;font-weight:600;font-size:16px;overflow-wrap:anywhere}
+.name small{font-weight:400}
+.bar{width:24%;height:6px;border-radius:8px;background:#ebece7;overflow:hidden}
+.bar i{height:100%;background:#21856d;display:block;border-radius:8px}
+.total{font-weight:600;min-width:95px;text-align:right}
+.badge{border-radius:6px;font-size:12px;line-height:25px;padding:0 9px;white-space:nowrap;display:inline-block;text-align:center;font-weight:600;color:var(--hint);background:#edf0f0}
+.done{color:var(--green);background:#e5f5ed}.missing{color:var(--gold);background:#fff0d8}.unknown{color:#824555;background:#faeaef}
+.list{margin:0 22px 12px}
+.area{border-top:1px solid #e9ebe6;padding:15px 0;display:grid;gap:11px;grid-template-columns:1fr 120px 80px 110px 80px;align-items:center}
+.area h3{font-size:15px;margin:0;overflow-wrap:anywhere}
+.area h3 span{font-size:12px;margin-left:8px;font-weight:500;color:var(--green)}
+.measure,.percent,.state{text-align:right}
+.measure{font-size:16px;font-weight:600}
+.measure small{display:block;font-weight:400}
+.meta{flex-wrap:wrap;gap:5px 14px}
+.detail,.rowhint{grid-column:1/-1}
+.detail{background:#f6f8f6;border-radius:8px}
+.detail summary{padding:9px 14px;font-size:13px;color:#265b56}
+.detail section{padding:3px 14px 14px}
+.map{display:block;position:relative;margin:10px 0;max-width:790px;overflow:hidden;border-radius:7px}
+.map img{display:block;width:100%}
+.pin{position:absolute;border-radius:50%;transform:translate(-50%,-50%);font:700 11px/19px system-ui;text-align:center;height:21px;width:21px;background:#ffcc62;color:#382807;box-shadow:0 0 0 1px #473917;pointer-events:none;border:1px solid #fff}
+.pin.lit{background:#a9efd5;color:#103927}.pin.gate{background:#cfdbeb;color:#22344b}
+.legend{font-size:12px;flex-wrap:wrap;margin-top:6px;color:var(--hint)}
+.record{font-size:13px;flex-wrap:wrap;margin-top:5px}
+a{color:var(--green)}
+.notice{font-size:13px;color:var(--gold);margin:0 0 10px}
+@media(max-width:720px){
+header{padding:15px 0;display:block}header .meta{margin-top:8px}
+.hero{padding:24px}.rose{right:-160px;opacity:.2}
+.numbers{display:grid;grid-template-columns:1fr 1fr;gap:16px}.numbers b{font-size:24px}
+summary{padding:15px 12px;gap:7px;flex-wrap:wrap}.name{font-size:14px;gap:6px}
+.num{font-size:12px;padding:6px}.bar{width:100%;order:5}.total{font-size:14px;min-width:40px}
+.name small{display:none}.list{margin:0 12px 5px}.area{grid-template-columns:1fr auto auto;gap:8px}
+.area .sub{grid-row:2;grid-column:1/-1}.percent{display:none}
+button{padding:6px 9px}.pills{gap:4px}.toolbar{margin-top:22px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#143c3d"/><path d="M5 13V10Q5 7 8 7H22Q25 7 25 10V13M5 15V23H25V15ZM9 7V23M21 7V23" fill="none" stroke="#f5dd9a" stroke-width="1.5"/><rect x="13" y="12" width="4" height="6" rx="1" fill="#f5dd9a"/></svg>BD2 Treasure Atlas</div>
+<div class="meta" id="profile"></div>
+</header>
+<div class="hero">
+<svg class="rose" viewBox="-210 -210 420 420" aria-hidden="true" fill="none" stroke="currentColor">
+<circle r="187"/><circle r="178" stroke-width="7" stroke-dasharray="1 5.2"/><circle r="165"/><circle r="133" stroke-dasharray="5 8"/><circle r="98"/>
+<g transform="rotate(22)"><path d="M0-163L26-26L163 0L26 26L0 163L-26 26L-163 0L-26-26Z"/><path d="M0-163L26-26L0 0L163 0L26 26L0 0L0 163L-26 26L0 0L-163 0L-26-26L0 0Z" fill="currentColor"/><path d="M-80-80L0-24L80-80L24 0L80 80L0 24L-80 80L-24 0Z"/></g></svg>
+<div class="tag">STORY PACKS / COLLECTION</div>
+<h1>宝箱收集图鉴</h1>
+<div class="numbers" id="totals"></div>
+<div class="hint">箱数与完成率仅统计已读计数。攻略预估单独标注，尚未盘点的分区可能还有宝箱。</div>
+</div>
+<div class="toolbar"><h2>章节记录</h2><div class="pills" id="filters" aria-label="筛选分区"></div></div>
+<div id="chapters"></div>
+</main>
+<script id="atlas-data" type="application/json">__ATLAS_DATA__</script>
+<script>
+"use strict";
+// 名称、来源与时间均来自本地记录，只作为文字显示。
+const data = JSON.parse(document.getElementById("atlas-data").textContent);
+const byId = id => document.getElementById(id);
+function add(parent, tag, cls, label) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (label != null) el.textContent = label;
+  parent.appendChild(el);
+  return el;
+}
+const stamp = value => value ? value.slice(0,16).replace("T"," ") : "—";
+const ratio = (n,d) => d ? Math.round(n*1000/d)/10 + "%" : "—";
+const stateLabel = {done:"已完成", missing:"待寻找", unknown:"待核实", pending:"待盘点", none:"无宝箱"};
+const state = row => row.status === "count" ? (row.count[0] === row.count[1] ? "done" : "missing") : row.status;
+const time = stamp(data.updated);
+add(byId("profile"),"span",null,"玩家 · " + data.profile);
+add(byId("profile"),"span",null,"更新于 " + time);
+const chapters = Object.entries(data.chapters).map(([id,c]) => {
+  const rows = Object.entries(c.areas).map(([name,row]) => ({...row,name,ref:c.guide[row.guide_name]}));
+  for(const [name,ref] of Object.entries(c.guide)) {
+    if(!rows.some(r => r.guide_name === name)) rows.push({name,ref,status:"pending"});
+  }
+  rows.sort((a,b) => (a.page ?? 1000) - (b.page ?? 1000));
+  const have = rows.reduce((n,r) => n + (r.count?.[0] ?? 0),0);
+  const total = rows.reduce((n,r) => n + (r.count?.[1] ?? 0),0);
+  const status = c.complete ? "done" : rows.some(r => state(r)==="unknown") ? "unknown"
+     : have < total ? "missing" : c.coverage ? "unknown" : "pending";
+  return {...c,rows,id,have,total,status};
+});
+const found = chapters.reduce((n,c) => n+c.have,0);
+const total = chapters.reduce((n,c) => n+c.total,0);
+const completed = chapters.filter(c => c.complete).length;
+for(const [label,val,den] of [["已完成章节",completed,chapters.length],["已收集宝箱",found,total],["已知剩余",total ? total-found : "—"],["已读完成率",ratio(found,total)]]) {
+  const box = add(byId("totals"),"div");
+  const metric = add(box,"b",null,val);
+  if(den) add(metric,"strong",null," / "+den);
+  add(box,"small",null,label);
+}
+function proof(parent,path,label,cls) {
+  if(!/^evidence\/[a-f0-9]{24}\.jpg$/.test(path)) return null;
+  const link = add(parent,"a",cls,label);
+  link.href = path;
+  link.target = "_blank";
+  link.rel = "noopener";
+  return link;
+}
+function evidence(parent,r) {
+  const info = add(parent,"details","detail");
+  add(info,"summary",null,r.photo ? "查看地图与证据" : r.checked ? "查看记录与攻略" : "查看攻略参考");
+  const section = add(info,"section");
+  const gate = r.gate || {}, guide = r.projection || {};
+  const lit = gate.lit_icons || [], dim = gate.dim_gates || [];
+  if(r.ref?.hint) add(section,"div","sub","攻略提示 · "+r.ref.hint);
+  if(/^https:\/\/(gamewith\.jp\/browndust2\/\d+|browndust2-db\.souseha\.com\/tw\/maps)$/.test(r.ref?.url)) {
+    const link = add(section,"a","sub","查看攻略来源 ↗");
+    link.href = r.ref.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+  if(r.checked) add(section,"div","sub","传送阵 · "+ (lit.length ? "已亮 "+lit.length : gate.gate==="lit_on_site" ? "已实地确认亮阵" : "未确认亮阵") +
+    (dim.length ? "　灰阵或待查 "+dim.length : "") + (gate.activated_icons?.length ? "　新点亮 "+gate.activated_icons.length : ""));
+  const map = proof(section,r.photo,null,"map");
+  if(map) {
+    const img = add(map,"img");
+    img.loading = "lazy";
+    img.alt = r.name + " 游戏地图";
+    img.src = r.photo;
+    const pin = (p,cls,label) => {
+      if(!Array.isArray(p) || p.length!==2 || !p.every(v => Number.isFinite(v) && v>=0 && v<=1000)) return;
+      const el = add(map,"span","pin "+cls,label);
+      el.style.left = p[0]/10+"%";
+      el.style.top = p[1]/10+"%";
+    };
+    (guide.gates || []).forEach(p=>pin(p,"gate","◇"));
+    dim.forEach(p=>pin(p,"gate","?"));
+    lit.forEach(p=>pin(p,"lit","◆"));
+    const views = guide.views?.length ? guide.views : r.ref?.chest_views || [];
+    const aligned = views.length === r.count?.[1];
+    views.forEach((p,i)=>pin(p,aligned && r.verified_views?.includes(i)?"lit":"",i+1));
+    add(section,"div","legend","黄标为攻略箱位，绿标为已核实箱位　◇ 攻略阵点　? 待查阵点　◆ 已亮阵点");
+  }
+  for(const h of [...(r.history || [])].reverse()) {
+    const line = add(section,"div","record");
+    add(line,"span","sub",stamp(h.at)+" · "+h.source);
+    add(line,"b",null,(h.before ? h.before.join("/")+" → " : "")+(h.count?.join("/") || stateLabel[h.status]));
+    if(h.gain) add(line,"span","badge done","开箱 +"+h.gain);
+    if(h.chest) proof(line,h.chest,"开箱前");
+    if(h.reward) proof(line,h.reward,"领取奖励");
+    if(h.photo) proof(line,h.photo,"原图");
+  }
+}
+function area(list,r) {
+  const row = add(list,"div","area");
+  const title = add(row,"h3",null,r.name);
+  if(r.safe) add(title,"span",null,"安全区");
+  const where = r.page != null && r.pages ? r.page+"/"+r.pages+" 页 · " : "";
+  add(row,"div","sub",where + (r.checked ? stamp(r.checked) : "攻略参考"));
+  const value = add(row,"div","measure",r.count?.join("/") || (r.status!=="none" && r.ref?.chests ? "?/"+r.ref.chests : "—"));
+  if(!r.count && r.status!=="none" && r.ref?.chests) add(value,"small",null,"攻略预估");
+  add(row,"div","percent",r.count ? ratio(...r.count) : "—");
+  add(add(row,"div","state"),"span","badge "+state(r),stateLabel[state(r)]);
+  if(r.photo || r.checked || r.ref?.hint || r.ref?.url) evidence(row,r);
+}
+const filters = {all:"全部",outstanding:"未完成",missing:"待寻找",done:"已完成",unknown:"待核实",pending:"待盘点"};
+const buttons = {};
+function render(choice) {
+  const root = byId("chapters");
+  root.replaceChildren();
+  for(const [key,button] of Object.entries(buttons)) button.setAttribute("aria-pressed",key===choice);
+  const focus = chapters.find(c => !c.complete);
+  for(const c of chapters) {
+    const rows = c.rows.filter(r => choice==="all" || state(r)===choice || choice==="done" && r.status==="none"
+      || choice==="outstanding" && !["done","none"].includes(state(r)));
+    if(choice!=="all" && !rows.length && (c.rows.length || c.status!==choice)) continue;
+    const details = add(root,"details","chapter");
+    details.open = choice!=="all" || c===focus;
+    const top = add(details,"summary");
+    const name = add(top,"div","name");
+    add(name,"span","num",c.id.padStart(2,"0"));
+    add(name,"span",null,c.name);
+    add(name,"small",null,c.rows.length+" 个分区");
+    add(add(top,"div","bar"),"i").style.width = c.total ? ratio(c.have,c.total) : "0%";
+    add(top,"div","total",c.total ? c.have+" / "+c.total : "—");
+    add(top,"span","badge "+c.status,stateLabel[c.status]);
+    const list = add(details,"div","list");
+    if(c.reason) add(list,"div","notice",c.reason);
+    if(!c.coverage && Object.keys(c.areas).length) add(list,"div","notice","本章尚未完成整章盘点");
+    if(!rows.length) add(list,"div","notice","等待首次盘点");
+    rows.forEach(r=>area(list,r));
+  }
+  if(!root.children.length) add(root,"p","sub","没有符合筛选条件的分区。");
+}
+for(const [key,label] of Object.entries(filters)) {
+  const button = add(byId("filters"),"button",null,label);
+  button.onclick = ()=>render(key);
+  buttons[key] = button;
+}
+render("all");
+</script>
+</body>
+</html>

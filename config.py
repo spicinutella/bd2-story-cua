@@ -3,7 +3,7 @@ config.py — BD2 主线剧情 CUA 全局配置与数据结构定义。
 
 该模块负责：
 1. 从项目根目录的 `.env` 文件与系统环境变量加载连接参数（不依赖 python-dotenv）；
-2. 定义 `CUAConfig`（运行参数）与 `ActionDecision`（本地模型/云端专家统一动作格式）。
+2. 定义 `CUAConfig`（运行参数）与 `ActionDecision`（本地模型/专家模型统一动作格式）。
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ class CUAConfig:
 
     # === 1. 本地 oMLX (Qwen4-35B-A3B VLM) 配置 ===
     omlx_base_url: str = "http://127.0.0.1:1109/v1"
-    omlx_api_key: str = ""  # 本地 oMLX 已配置免 Key，留空即可
+    omlx_api_key: str = field(default="", repr=False)  # 本地 oMLX 已配置免 Key，留空即可
     omlx_model: str = "Qwen4-35B-A3B-Uncensored-MLX-AD-4bit"
     omlx_timeout_sec: float = 45.0
     omlx_temperature: float = 0.1
@@ -101,10 +101,10 @@ class CUAConfig:
 
     # === 2. 云端 DeepSeek Flash（联网搜索 + 专家升级）配置 ===
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_api_key: str = ""
+    deepseek_api_key: str = field(default="", repr=False)
     deepseek_model: str = "deepseek-flash"
     deepseek_timeout_sec: float = 60.0
-    enable_expert: bool = True  # 是否启用 DeepSeek Flash 专家升级与联网搜索
+    enable_expert: bool = True  # 是否启用专家模型
     max_expert_calls: int = 0  # 单次运行专家求助总次数上限（0 表示不限制，仅靠冷却防高频刷屏）
     max_search_calls: int = 0  # 单次运行联网搜索总次数上限（0 表示不限制）
     min_expert_interval_sec: float = 10.0  # 两次专家调用最小冷却间隔（秒），防止异常死循环连刷
@@ -162,6 +162,18 @@ class CUAConfig:
     save_fast_wait_screenshots: bool = False  # 等待仍写 trace，默认省略重复截图
     expert_image_max_width: int = 1280  # 云端解决疑难画面时保留原有截图细节
     expert_jpeg_quality: int = 82  # 专家截图的压缩质量独立于本地快速模式
+    enable_field_chests: bool = True  # 普通地图顺路拾取可见宝箱
+    enable_quick_explore: bool = True  # 任务栏快速探索与详情页自动进行
+
+    enable_auto_puzzle: bool = True
+    enable_web_search: bool = True
+    enable_guide_learning: bool = True
+
+    # 自定义专家的连接和凭据独立于主模型和内置 DeepSeek。空密钥表示不发送认证头。
+    expert_provider: str = "deepseek"  # deepseek 或 openai（兼容 Chat Completions）
+    expert_base_url: str = ""
+    expert_model: str = ""
+    expert_api_key: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, env_path: Optional[Path] = None) -> "CUAConfig":
@@ -177,6 +189,10 @@ class CUAConfig:
             deepseek_base_url=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/"),
             deepseek_api_key=os.environ.get("DEEPSEEK_API_KEY", ""),
             deepseek_model=os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"),
+            expert_provider=os.environ.get("EXPERT_PROVIDER", "deepseek").strip().lower(),
+            expert_base_url=os.environ.get("EXPERT_BASE_URL", "").strip().rstrip("/"),
+            expert_model=os.environ.get("EXPERT_MODEL", "").strip(),
+            expert_api_key=os.environ.get("EXPERT_API_KEY", "").strip(),
             playcover_address=os.environ.get("PLAYCOVER_ADDRESS", "127.0.0.1:1717"),
             playcover_bundle_id=os.environ.get("PLAYCOVER_BUNDLE_ID", "com.neowizgames.game.browndust2ios"),
             mfabd2_root=resolve_default_mfabd2_root(),
@@ -186,7 +202,7 @@ class CUAConfig:
 @dataclass
 class ActionDecision:
     """
-    本地 Qwen4、云端 DeepSeek Flash 与快路径统一使用的决策输出结构。
+    主模型、专家模型与快路径统一使用的决策输出结构。
 
     坐标统一采用 [0, 1000] 归一化坐标系：
     - 左上角为 (0, 0)
@@ -209,7 +225,7 @@ class ActionDecision:
     pause_reason: str = ""  # pause_for_human 时给玩家看的暂停原因
     guide_note: str = ""  # DeepSeek 查攻略或专家回复后附带的精简要点（会存入短期记忆）
     puzzle_state: str = ""  # 解谜结构化备忘（记录已知正确前缀、已排除失败分支、当前亮灯进度与回放计划）
-    source: str = "local"  # 决策来源标记："fast_path" | "local" | "deepseek_expert" | "guardrail"
+    source: str = "local"  # 兼容旧回放，所有专家模型均使用历史标记 "deepseek_expert"
     raw_text: str = ""  # 原始模型回复文本，便于排查日志
     fast_path_rule: str = ""  # 记录命中的本地规则，执行层据此选择等待时间
 

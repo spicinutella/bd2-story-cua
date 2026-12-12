@@ -1,0 +1,242 @@
+{
+  "packs": [
+    {
+      "id": 1,
+      "name": "血骑士",
+      "aliases": ["血騎士"],
+      "areas": [
+        {"name": "卢戈森林", "chests": 3, "hint": "狩猎场旁的分支、中段路边、南段路边", "aliases": ["盧戈森林"], "chest_views": [[254.7,291.7],[296.9,438.9],[363.3,715.3]]},
+        {"name": "卢戈森林深处", "chests": 3, "hint": "北侧、中间主路、南侧", "aliases": ["盧戈森林深處"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/561421"
+    },
+    {
+      "id": 2,
+      "name": "苍蓝魔女",
+      "aliases": ["蒼藍魔女"],
+      "areas": [
+        {"name": "封锁矿山", "chests": 5, "hint": "南端两箱，另查通道尽头、东南尽头和大树背面", "aliases": ["封閉的礦山", "封闭的矿山", "封鎖礦山"]},
+        {"name": "禁地矿山", "chests": 3, "hint": "沿途两箱，最深处一箱", "aliases": ["禁止的礦山", "禁止的矿山", "禁地礦山"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/561422"
+    },
+    {
+      "id": 3,
+      "name": "迷雾神射手",
+      "aliases": ["迷霧神射手"],
+      "towns": [
+        {"name": "布伦城", "chests": 1, "aliases": ["布倫城", "布倫城市"], "hint": "酒馆西侧露台上有金箱。若快速探索挡住箱体，在西侧路口向东北短移一步再点金锁。", "chest_views": [[244,430]], "source": "https://browndust2-db.souseha.com/tw/maps"}
+      ],
+      "areas": [
+        {"name": "布伦下水道", "chests": 5, "hint": "入口、格雷附近、东侧通路、遗体旁、北侧小路", "aliases": ["布倫下水道"]},
+        {"name": "布伦下水道深处", "chests": 4, "hint": "首个十字路口向右、曲折通道尽头、东南角、东路尽头", "aliases": ["布倫下水道深處"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/561423"
+    },
+    {
+      "id": 4,
+      "name": "眼镜与猫",
+      "aliases": ["眼鏡與貓"],
+      "areas": [
+        {"name": "凯洛山", "chests": 4, "hint": "西侧宝箱藏在南端魔法阵正左的树冠下，沿路拾取食材后还需往南走。另查西北沿路、北端、东北端", "aliases": ["凱洛山"]},
+        {"name": "凯洛山中心处", "chests": 4, "hint": "北侧右后方、西北尽头、西侧魔法阵旁、北侧首领附近", "aliases": ["凱洛山中心處"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/561424"
+    },
+    {
+      "id": 5,
+      "name": "沙漠之花",
+      "aliases": [],
+      "areas": [
+        {"name": "亚拉里克遗迹", "chests": 6, "hint": "西边拐角、南部三箱（含最深处）、东端、北端", "aliases": ["亞拉里克遺跡"]},
+        {"name": "亚拉里克遗迹深处", "chests": 6, "hint": "西端、入口右侧通道尽头、中部通路、北部、东边小路尽头、东北端", "aliases": ["亞拉里克遺跡深處"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/561636"
+    },
+    {
+      "id": 6,
+      "name": "异教塔",
+      "aliases": ["異教塔"],
+      "areas": [
+        {"name": "施塔因之塔第5层", "chests": 1, "hint": "西北墙边", "aliases": ["施塔因之塔第5層"]},
+        {"name": "施塔因之塔第6层", "chests": 1, "hint": "西北墙边", "aliases": ["施塔因之塔第6層"]},
+        {"name": "施塔因之塔第7层", "chests": 1, "hint": "东北墙边", "aliases": ["施塔因之塔第7層"]},
+        {"name": "施塔因之塔第10层", "chests": 1, "hint": "东北墙边", "aliases": ["施塔因之塔第10層"]},
+        {"name": "施塔因之塔第12层", "chests": 1, "hint": "东北墙边", "aliases": ["施塔因之塔第12層"]},
+        {"name": "施塔因之塔第13层", "chests": 1, "hint": "西北墙边", "aliases": ["施塔因之塔第13層"]}
+      ],
+      "hint": "有宝箱的楼层与传送楼层不同。逐层核对楼层号。",
+      "url": "https://gamewith.jp/browndust2/561637"
+    },
+    {
+      "id": 7,
+      "name": "愤怒天使",
+      "aliases": ["愤怒的天使", "憤怒的天使", "憤怒天使"],
+      "areas": [
+        {"name": "洞穴神殿", "chests": 3, "hint": "南端、东北尽头、北侧沿路"},
+        {"name": "隐藏神殿", "chests": 3, "hint": "北端、东南魔法阵旁、东端", "aliases": ["隱藏的神殿", "隐藏的神殿", "隱藏神殿"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/563219"
+    },
+    {
+      "id": 8,
+      "name": "血之狂想曲",
+      "aliases": ["鲜血狂想曲", "鮮血狂想曲"],
+      "areas": [
+        {"name": "贫民区", "chests": 5, "hint": "入口左转、中部两箱、北边窄路尽头、右上角", "aliases": ["貧民區"], "chest_views": [[203.1, 580.6]]},
+        {"name": "盗贼据点", "chests": 5, "hint": "中部转角沿西北窄道走到尽头，转角处宝箱会被小地图遮住。另查左上、北部小房间、南部窄路、右侧广场", "aliases": ["盜賊的祕密基地", "盜賊的秘密基地", "盜賊據點"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/565453"
+    },
+    {
+      "id": 9,
+      "name": "铁假面",
+      "aliases": ["铁面具", "鐵面具", "鐵假面"],
+      "areas": [
+        {"name": "加尔顿山前段", "chests": 4, "hint": "入口向左走到底、地图右侧、北边路上和北端", "aliases": ["加爾頓山前段"]},
+        {"name": "加尔顿山后段", "chests": 3, "hint": "西侧吊桥尽头雕像旁、东侧和北侧吊桥对岸白门旁", "aliases": ["加爾頓山後段"]},
+        {"name": "坍塌的矿山", "chests": 1, "hint": "从加尔顿山后段北侧吊桥对岸的白门进入，沿东北通道到梯子旁", "aliases": ["坍塌矿山", "坍塌礦山", "崩塌矿山", "崩塌的矿山", "崩塌的礦山", "坍塌的礦山"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/566486"
+    },
+    {
+      "id": 10,
+      "name": "霍尔蒙克斯",
+      "aliases": ["霍爾蒙克斯"],
+      "areas": [
+        {"name": "官邸地下", "chests": 3, "hint": "小室、通往正厅的路上、通道深处"},
+        {"name": "官邸大殿", "chests": 3, "hint": "靠近地下入口的房间、取食材的房间、最深处的房间", "aliases": ["官邸正厅", "官邸大殿内部"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/538531"
+    },
+    {
+      "id": 11,
+      "name": "虚假游戏",
+      "aliases": ["虛假遊戲"],
+      "areas": [
+        {"name": "城门", "chests": 2, "hint": "绿植旁和城门上方", "aliases": ["城門", "罗坦城门", "罗太殷王城门", "羅坦城門", "羅坦王城門"]},
+        {"name": "城下镇", "chests": 3, "hint": "绕行小路尽头、传送点西北通道、东南通道", "aliases": ["城下小镇", "城下小鎮", "城下町", "城下鎮"]},
+        {"name": "第二城门控制室", "chests": 1, "hint": "城门中央阵东南绕栏杆，上楼梯进第一扇白门，北窗旁", "aliases": ["城门开关室2", "城門開關室2", "第二城門控制室", "第二城門開閉室", "第二城门开闭室"], "chest_views": [[393.0,380.6]]}
+      ],
+      "url": "https://gamewith.jp/browndust2/538599"
+    },
+    {
+      "id": 12,
+      "name": "黑羽毛",
+      "aliases": [],
+      "areas": [
+        {"name": "森林", "chests": 5, "hint": "各处陷阱另一侧", "aliases": ["埃克夏森林"]},
+        {"name": "森林深处", "chests": 4, "hint": "三个点在箭矢踏板后方，另一个在陷阱后方", "aliases": ["埃克夏森林深处", "埃克夏森林深處"]}
+      ],
+      "hint": "先确认陷阱通行条件，无法判断时不要盲走。",
+      "url": "https://gamewith.jp/browndust2/533612"
+    },
+    {
+      "id": 13,
+      "name": "雪之歌",
+      "aliases": [],
+      "areas": [
+        {"name": "雪山", "chests": 4, "hint": "西侧一箱、两条小路尽头各一箱、魔法阵后方一箱", "aliases": ["華特波爾雪山", "华特波尔雪山"]},
+        {"name": "记忆裂缝", "chests": 4, "hint": "两处结界后方、转角前、魔法阵左下角", "aliases": ["記憶裂縫", "记忆岔路口", "記憶縫隙", "记忆缝隙", "記憶岔路", "記憶岔路口"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/533639"
+    },
+    {
+      "id": 14,
+      "name": "神圣审判",
+      "aliases": ["神聖審判"],
+      "areas": [
+        {"name": "剑之神殿中央回廊", "chests": 1, "hint": "通向封印指定室的路口前", "aliases": ["劍之神殿中央迴廊", "中央回廊", "中央迴廊"]},
+        {"name": "剑之神殿左侧回廊", "chests": 2, "hint": "回廊沿途两箱", "aliases": ["劍之神殿左側迴廊", "左侧回廊", "左側迴廊"]},
+        {"name": "剑之神殿右侧回廊", "chests": 3, "hint": "右下角、书房上方、小路尽头", "aliases": ["劍之神殿右側迴廊", "右侧回廊", "右側迴廊"]},
+        {"name": "封印指定室", "chests": 1, "hint": "房间最深处"}
+      ],
+      "url": "https://gamewith.jp/browndust2/533641"
+    },
+    {
+      "id": 15,
+      "name": "复仇的誓言",
+      "aliases": ["复仇的誓约", "復仇的誓約", "復仇的誓言"],
+      "areas": [
+        {"name": "血刻印量产设施", "chests": 2, "hint": "起始区域右侧和装置背后", "aliases": ["血刻印量產設施", "血刻印生产设施", "血刻印生產設施"]},
+        {"name": "重要保管区", "chests": 3, "hint": "魔法阵旁、岔路向右、红色装置旁", "aliases": ["重要保管區", "重要保管区域", "重要保管區域"]}
+      ],
+      "hint": "靠近黎维塔时先查看旁边的宝箱，交谈可能结束本段剧情。",
+      "url": "https://gamewith.jp/browndust2/533697"
+    },
+    {
+      "id": 16,
+      "name": "三国同盟",
+      "aliases": ["三國同盟"],
+      "areas": [
+        {"name": "迪尔索特黑市", "chests": 4, "hint": "转角、魔法阵旁、较开阔处、最深处", "aliases": ["迪爾索特黑市", "黑市"]},
+        {"name": "黑市深处", "chests": 4, "hint": "魔法装置旁、魔法阵旁、沿途、最深处", "aliases": ["黑市内部", "黑市深處", "黑市內部"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/534112"
+    },
+    {
+      "id": 17,
+      "name": "试炼之路",
+      "aliases": ["試煉之路"],
+      "areas": [
+        {"name": "试炼之路", "chests": 4, "hint": "地图下方、落石区、深处、通往祭坛的门前", "aliases": ["試煉之路"]},
+        {"name": "封印祭坛", "chests": 4, "hint": "地图上部、祭坛右下两箱、最深处", "aliases": ["封印祭壇", "封印的祭壇"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/532208"
+    },
+    {
+      "id": 18,
+      "name": "救赎",
+      "aliases": ["救贖"],
+      "areas": [
+        {"name": "第一记忆空间", "chests": 2, "hint": "区域上部和最深处", "aliases": ["第一個記憶空間", "第一記憶空間"]},
+        {"name": "第三记忆空间", "chests": 1, "hint": "区域右上方", "aliases": ["第三個記憶空間", "第三記憶空間"]},
+        {"name": "第五记忆空间", "chests": 1, "hint": "区域深处", "aliases": ["第五個記憶空間", "第五記憶空間"]},
+        {"name": "科库托斯圣域", "chests": 2, "hint": "中途首领之后及最后一块区域", "aliases": ["科庫托斯聖域"]}
+      ],
+      "url": "https://gamewith.jp/browndust2/532214"
+    },
+    {
+      "id": 19,
+      "name": "被遗忘的战争",
+      "aliases": ["被遺忘的戰爭"],
+      "areas": [
+        {"name": "慰灵之所", "chests": 1, "hint": "区域上方", "aliases": ["慰灵所", "慰靈所"]},
+        {"name": "亡灵游地", "chests": 1, "hint": "魔法阵旁", "aliases": ["亡灵徘徊地", "亡靈徘徊地"]},
+        {"name": "通往神殿之路", "chests": 1, "hint": "从亡灵游地进入后立即向右", "aliases": ["通往神殿的路"]},
+        {"name": "被遗忘的神殿", "chests": 1, "hint": "通往夜世界方向的出口上方", "aliases": ["被遺忘的神殿"]},
+        {"name": "通往暗夜世界入口之路", "chests": 1, "hint": "魔法阵旁", "aliases": ["通往夜世界入口的路", "通往夜之世界的入口", "通往暗夜世界入口的路", "暗夜世界入口之路"]},
+        {"name": "暗夜世界入口", "chests": 1, "hint": "击败首领后重返入口处查看", "aliases": ["夜世界入口", "夜之世界入口", "暗夜世界之门", "暗夜世界之門"]}
+      ],
+      "hint": "若首领尚未击败，末箱保留待复查。",
+      "url": "https://gamewith.jp/browndust2/533494"
+    },
+    {
+      "id": 20,
+      "name": "堕入深渊",
+      "aliases": ["坠入深渊", "墜入深淵", "墮入深淵"],
+      "areas": [
+        {"name": "塔洛斯深夜之境", "chests": 2, "hint": "展厅入口左边和旅馆深处", "aliases": ["塔洛斯深夜疆域"]},
+        {"name": "黑暗展厅", "chests": 2, "hint": "魔法阵旁和展厅最深处", "aliases": ["漆黑展覽館", "漆黑展览馆", "黑暗展廳"]},
+        {"name": "帕莱特的工作室", "chests": 2, "hint": "魔法阵旁和工作室内仓库深处", "aliases": ["帕萊特的工作室"]}
+      ],
+      "hint": "安全区也有宝箱。",
+      "url": "https://gamewith.jp/browndust2/548618"
+    }
+  ],
+  "sources": [
+    "https://www.gamekee.com/zsca2/second/213316",
+    "https://browndust2-db.souseha.com/tw/maps",
+    "https://browndust2-db.souseha.com/tw/materials",
+    "https://kamigame.jp/browndust2/page/279366262809703414.html",
+    "https://forum.gamer.com.tw/Co.php?bsn=76207&sn=10827",
+    "https://www.gamekee.com/zsca2/653148.html",
+    "https://www.gamekee.com/zsca2/658181.html",
+    "https://www.gamekee.com/zsca2/683727.html",
+    "https://www.gamekee.com/zsca2/697421.html",
+    "https://forum.gamer.com.tw/Co.php?bsn=76207&sn=56238",
+    "https://forum.gamer.com.tw/C.php?bsn=76207&snA=4292",
+    "https://www.youtube.com/watch?v=Ypye8FQZ5zI",
+    "https://gamepedia.jp/archives/94440"
+  ]
+}

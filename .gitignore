@@ -8,3 +8,9 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+
+# Local macOS builds
+macOS/.build/
+macOS/.swiftpm/
+dist/MAAStory.app/
+/.build/

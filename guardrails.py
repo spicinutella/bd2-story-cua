@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -102,6 +104,82 @@ def detect_puzzle_feedback_bubble(
     return None
 
 
+_WALK_GRACE_SEC = 15.0
+
+
+def _minimap_geometry(minimap):
+    """仅使用本帧已确认的大小两种小地图，拒绝把任务栏、地面当成地图。"""
+    if (not isinstance(minimap, (tuple, list)) or len(minimap) != 2
+            or not all(type(n) in (int, float) and 0 < n < 1000 for n in minimap)):
+        return None
+    center = minimap[0] * 1.28, minimap[1] * .72
+    for x, y, radius in ((211, 182, 94), (165, 138, 54)):
+        if math.dist(center, (x, y)) <= 4:
+            return x, y, radius
+    return None
+
+
+def is_ground_walk(decision, minimap=None, in_puzzle=False):
+    """仅对已约束的收集走位或有小地图证据的普通地面移动延长观察时间。"""
+    if (in_puzzle or decision.action != "click" or decision.x is None or decision.y is None
+            or not (270 <= decision.x <= 716 and 245 <= decision.y <= 725)):
+        return False
+    if decision.scene == "collection":
+        return decision.fast_path_rule == "collect_walk"
+    if (decision.scene not in ("quest_map", "field") or decision.fast_path_rule
+            or not _minimap_geometry(minimap)):
+        return False
+    # 常规模式下的中央坐标也可能是确认弹窗、物件或任务文字，不能只凭坐标放行。
+    text = decision.thought or ""
+    if re.search(r"确认|同意|购买|钻石|商店|支付|复活|对话|弹窗|按钮|文字条|机关|解谜|战斗|"
+                 r"宝箱|手掌|交互槽|互动|技能|任务栏|confirm|buy|battle|puzzle|button", text, re.I):
+        return False
+    return bool(re.search(r"地面|空地|走位|向[前后左右上下].{0,4}(?:走|移动)|步行|走近|"
+                          r"\b(?:walk|ground|move toward)\b", text, re.I))
+
+
+def _minimap_roads(frame, minimap):
+    """保留小地图的浅色道路，去掉中心头像、外框和闪烁的彩色标志。"""
+    geometry = _minimap_geometry(minimap)
+    if frame is None or not geometry:
+        return None
+    x, y, radius = geometry
+    sx, sy = frame.width / 1280, frame.height / 720
+    box = ((x-radius)*sx, (y-radius)*sy, (x+radius)*sx, (y+radius)*sy)
+    crop = frame.crop(box).convert("RGB").resize((96, 96), Image.Resampling.BILINEAR)
+    rgb = np.asarray(crop)
+    dy, dx = np.ogrid[-48:48, -48:48]
+    r2 = dx**2 + dy**2
+    roads = (rgb.min(axis=2) > 107) & (np.ptp(rgb, axis=2) < 55)
+    roads &= (r2 < 48**2) & (r2 > (12 if radius == 54 else 7)**2)
+    if 175 <= roads.sum() <= 5600:
+        return radius, roads
+    return None
+
+
+def minimap_displacement(before, after):
+    """平移对齐道路，给出与卷动方向相反的角色位移，单位为原始小地图像素。"""
+    if before is None or after is None or before[0] != after[0]:
+        return None
+    a, b = before[1], after[1]
+    # 频域互相关一次比较所有方向。补零防止把边缘卷回对侧产生假匹配。
+    shape = (192, 192)
+    left = np.fft.rfft2(a, s=shape, axes=(0, 1))
+    right = np.fft.rfft2(b, s=shape, axes=(0, 1))
+    overlap = 2 * np.fft.irfft2(left * right.conj()) / (a.sum() + b.sum())
+    y, x = np.unravel_index(overlap.argmax(), overlap.shape)
+    distance = math.hypot(min(x, shape[1]-x), min(y, shape[0]-y))
+    if 3 <= distance <= 36 and overlap[y, x] >= .74 and overlap[y, x] - overlap[0, 0] >= .10:
+        scale = before[0]/48
+        return ((int(x)+96)%192-96)*scale, ((int(y)+96)%192-96)*scale
+    return None
+
+
+def _roads_moved(before, after):
+    """明暗变化或地图缩放不能证明位移。"""
+    return minimap_displacement(before, after) is not None
+
+
 class StuckGuardrail:
     """
     两级防卡死护栏：
@@ -109,8 +187,10 @@ class StuckGuardrail:
     - 重度卡死（达到 `stuck_pause_steps` 或反复点击同一点达上限）：强制暂停交给人工。
     """
 
-    def __init__(self, config: CUAConfig) -> None:
+    def __init__(self, config: CUAConfig, *, clock=time.monotonic) -> None:
         self.config = config
+        self._clock = clock
+        self._reset_walk()
         self._prev_img: Optional[Image.Image] = None
         self.stuck_steps: int = 0
         # 仅记录最近若干次 click / long_press 的归一化坐标
@@ -120,12 +200,43 @@ class StuckGuardrail:
         # 战斗和结算共用右下角槽位，只有实际识别出的按钮/回合变化才开始重新计数。
         self._last_battle_button: Optional[str] = None
 
+    def _reset_walk(self):
+        # 单独记录地面动作。检查地图和原地等待不应重置走位失败的计时。
+        self._last_ground = False
+        self._walk_since = self._target_since = None
+        self._walk_target = self._walk_roads = None
+        self._walk_count = 0
+
+    def confirm_map_movement(self):
+        """大地图确认角色有位移。按钮与战斗历史独立保留。"""
+        self._reset_walk()
+
+    def _check_walk(self, decision, minimap):
+        now = self._clock()
+        roads = _minimap_roads(self._prev_img, minimap)
+        if self._walk_since is None or _roads_moved(self._walk_roads, roads):
+            self._reset_walk()
+            self._walk_since = now
+            self.stuck_steps = 0
+        if self._walk_roads is None:
+            self._walk_roads = roads
+        point = (decision.x, decision.y)
+        if not self._walk_target or math.dist(point, self._walk_target) > self.config.same_click_radius_norm:
+            self._walk_target = point
+            self._target_since = now
+            self._walk_count = 0
+        self._walk_count += 1
+        self._last_ground = True
+        return (self._walk_count >= max(2, self.config.max_same_click_repeats)
+                and now - self._target_since >= _WALK_GRACE_SEC)
+
     def reset(self) -> None:
         """人工接管并按回车恢复后，清空停滞计数与历史点击缓存。"""
         self._prev_img = None
         self.stuck_steps = 0
         self._recent_clicks.clear()
         self._last_battle_button = None
+        self._reset_walk()
 
     def observe_frame(self, pil_img: Image.Image, last_action: str = "") -> Tuple[str, float]:
         """
@@ -149,6 +260,12 @@ class StuckGuardrail:
         if last_action == "wait":
             return "ok", mse
 
+        # 角色移动前常有数帧停顿。仅上一动作确为地面点击才延后静帧判断。
+        if (last_action == "click" and self._last_ground
+                and self._clock() - self._walk_since < _WALK_GRACE_SEC):
+            self.stuck_steps = 0
+            return "ok", mse
+
         if mse < self.config.stuck_mse_threshold:
             self.stuck_steps += 1
         else:
@@ -163,7 +280,8 @@ class StuckGuardrail:
             return "escalate", mse
         return "ok", mse
 
-    def check_repeated_click(self, decision: ActionDecision, battle_turn: Optional[int] = None) -> bool:
+    def check_repeated_click(self, decision: ActionDecision, battle_turn: Optional[int] = None,
+                             *, minimap=None, in_puzzle=False) -> bool:
         """
         检查本次点击是否与最近多次点击几乎重合（陷入原地连点死循环）。
         返回 True 表示触发重复点击告警。
@@ -171,10 +289,17 @@ class StuckGuardrail:
         注意：在 `dialogue`（剧情对话）场景下，连续多次点击屏幕中下同一位置翻页本就是正常操作，
         只要画面在持续推进（`stuck_steps < 2`）绝不误判为死循环。
         """
+        self._last_ground = False
         if decision.action not in ("click", "long_press"):
             return False
         if decision.x is None or decision.y is None:
             return False
+
+        if battle_turn is None and is_ground_walk(decision, minimap, in_puzzle):
+            self._recent_clicks.clear()
+            return self._check_walk(decision, minimap)
+        if decision.scene != "collection" or decision.fast_path_rule not in ("collect_minimap", "collect_back"):
+            self._reset_walk()
 
         # 剧情对话翻页只要画面没真卡死，允许连续点同一区域推进下一句
         if decision.scene == "dialogue" and self.stuck_steps < 2:
@@ -231,15 +356,17 @@ def draw_annotated_image(
     }
     color = color_map.get(decision.source, (255, 59, 48))
 
-    # 绘制顶部状态栏（使用 ASCII 安全摘要避免系统缺少中文字体报错）
-    draw.rectangle([(0, 0), (w, 34)], fill=(18, 18, 22))
+    # 靠近顶部的返回键与 SKIP 需完整可见，校准时不要用文字条覆盖目标。
+    near_top = any(y is not None and y * h / 1000 < 64 for y in (decision.y, decision.y2))
+    banner_top = max(0, h - 35) if near_top else 0
+    draw.rectangle([(0, banner_top), (w, banner_top + 34)], fill=(18, 18, 22))
     banner = (
         f"Step {step_idx:03d} | src={decision.source} | scene={decision.scene} | "
         f"act={decision.action} | conf={decision.confidence:.2f}"
     )
     if decision.x is not None and decision.y is not None:
         banner += f" | norm=({int(decision.x)},{int(decision.y)})"
-    draw.text((12, 10), banner, fill=(245, 245, 245))
+    draw.text((12, banner_top + 10), banner, fill=(245, 245, 245))
 
     # 若包含目标点，绘制双圈十字准星
     if decision.action in ("click", "long_press", "swipe") and (

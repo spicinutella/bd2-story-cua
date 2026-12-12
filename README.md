@@ -1,10 +1,75 @@
 # BD2 Story CUA (`bd2-story-cua`)
 
-**《棕色尘埃2 (Brown Dust 2)》本地视觉大模型 + 云端联网专家 混合主线剧情 CUA（Computer-Use Agent）与跨 Agent 自动部署 Skill**
+**《棕色尘埃2 (Brown Dust 2)》主视觉模型 + 专家模型 混合主线剧情 CUA（Computer-Use Agent）与跨 Agent 自动部署 Skill**
 
 > **开源生态致谢**：本项目站在开源社区巨人的肩膀上构建——深度复用 **[MFABD2 (`sunyink/MFABD2`)](https://github.com/sunyink/MFABD2)** 的内置运行时与本地 PaddleOCR 模型，在 Apple Silicon Mac 上依托 **[PlayCover MAA / MaaTools 定制版 (`hguandl/PlayCover`)](https://github.com/hguandl/PlayCover)** 与 **[MaaFramework (`MaaXYZ/MaaFramework`)](https://github.com/MaaXYZ/MaaFramework)** 实现原生零模拟器操控。详见文末 [致谢与开源生态定位](#致谢与开源生态定位)。
 
 ---
+
+## MAA Story · macOS 图形界面
+
+在 macOS 14 及以上版本双击 `MAA-Story.command`。第一次会用本机的 Swift 工具链编译，之后可以直接打开 `dist/MAAStory.app`。应用调用当前项目的 Python 脚本，可沿用 MFABD2、PlayCover 和现有 `.env`。单独移动应用后，如果没有找到项目，请选择包含 `main.py` 和 `gui_control.py` 的可信目录。
+
+点击侧栏顶部的地球图标，或在「设置」中选择 **简体中文、繁體中文、English**。语言切换立即生效，重开应用后会保留。此选项只影响应用界面。游戏截图、模型输出及控制台日志保留原文，游戏内语言仍按原有识别要求设置。
+
+1. 在左下角打开 **模型与 API**（⇧⌘M），分别设置「主模型」和「专家模型」。主模型默认使用现有项目配置。选择「本地模型」可切换 oMLX、Ollama 或 LM Studio，读取模型列表并选择支持图像输入的模型。「选择模型目录」会用文件夹名填入模型 ID，仍需在服务中加载模型。选择「兼容 API」可填写 Base URL、API Key 与模型 ID。服务需提供 OpenAI 格式的 `/models` 和 `/chat/completions`。
+2. 在 **任务设置 → 任务模式** 选择任务。每次打开应用默认选择 **主线推图**，可设置剧情、战斗、步数和三个独立开关，分别控制宝箱识别与拾取、快速探索、自动解谜。快速探索需要自动跳过剧情和自动战斗。关闭宝箱后，程序会跳过宝箱模板、调整模型提示并拦截明确的开箱动作。主线和宝箱共用交互键，仍需留意模型误判。
+3. 主线推图的 **辅助功能** 控制 OCR、双帧对比、解谜思考、本地攻略、记录新攻略、等待截图、专家模型和联网搜索。寻宝自动启用本地攻略、OCR 和宝箱识别，专家模型有独立开关，联网搜索始终关闭。齿轮（⌘,）可调整等待间隔、截图数量和项目位置。前端默认最多 15 步，运行时锁定设置。
+4. 保持游戏窗口可见。每次打开应用后，首次启动任务会依次执行离线测试、连接检查和三步模拟，检查通过后自动运行。想先看准星时可点 **仅检查**。同一次启动期间，游戏连接和截图尺寸不变即可复用校准，换区域、切章节和调整任务设置都无需重新模拟。
+5. 在 MAA Story 窗口按 ⌃P 暂停，看到接管提示再操作游戏，处理完再按 ⌃P 继续。⌘. 停止当前任务。战败和消费等暂停必须由玩家处理。右上角可切换历史记录，选中任一步查看标注图，切回「回到最新」跟随进度。界面只控制它启动的任务，原有终端任务仍在原终端操作。
+
+手动填入的主模型和专家模型密钥分别由 macOS 登录钥匙串保存，其他偏好保存在应用设置中，不改写项目 `.env`。选用远程视觉服务或启用专家模型后，校准和实机运行可能向对应服务发送游戏截图并产生费用。请使用可信的 HTTPS 服务。「项目配置 · DeepSeek」使用项目已有的独立密钥。
+
+更新 Swift 源码后，运行 `./script/build_and_run.sh` 重新构建并打开应用。只构建可使用 `./script/build_and_run.sh --build-only`。原有 `run_cua.command` 会直接启动命令行控制器。测试前端可运行 `swift test --package-path macOS`，其中的模拟进程测试不会连接游戏。
+
+### 攻略寻宝
+
+在「任务模式」选择 **攻略寻宝**，确认「玩家档案」与游戏账号一致。应用不会从游戏自动识别账号。新档案从第 1 章开始，图鉴覆盖 20 章。切换玩家后，只有该玩家的记录会参与调度和模型提示。
+
+- **自动寻宝** 默认检查全部主线卡带。先读图鉴，从最早未收齐的章节开始。进入章节后只翻地图，逐页检查含安全区在内的宝箱计数，再回到角色所在分区，按照攻略和道路寻找缺箱的地点。可切换到「指定章节」或限制在「当前地图」。
+- **一键盘点** 遍历可识别的未完成章节。选择「指定章节」后，**重新盘点** 可强制刷新该章，包括此前已确认收齐的章节。盘点不会移动角色、传送或开启宝箱。
+- **收集图鉴** 打开本地 `runs/atlas/<档案 ID>/index.html`。页面内嵌 JSON 是跨重启的进度记录，`index.html.bak` 是上一份有效记录，`evidence/` 保存独立证据图。备份时请复制整个档案目录。删除整个 `runs/` 会同时删除玩家档案。
+- 脚本会等待标题、分页位置和地图轮廓变化。计数不清时重读并标记待核实。只认可同区同总数的实机增量为本轮开箱。地图预览、攻略标记和走到附近都不能替代开箱证据。每轮 `collection.json` 仍记录动作和未解决目标。
+
+命令行可在相同的 Python 环境中使用以下入口。校准、连接检查和正式运行使用同一个档案 ID。ID 长度最多 48 位，以小写字母或数字开头，也可以含连字符和下划线。
+
+```bash
+python3 main.py --init-atlas --atlas-profile default
+python3 main.py --collect-map all --survey-only --atlas-profile default --no-expert
+python3 main.py --collect-map chapter --chapter 3 --survey-only --atlas-profile default --no-expert
+python3 main.py --collect-map all --hunt-chests --hunt-expert --atlas-profile default
+```
+
+**专家模型** 开关就在「寻宝范围」下方，也可在「辅助功能」或「模型与 API」中切换。主线和寻宝共用专家服务配置，分别记住是否启用。寻宝默认关闭专家，开启后仅在主模型无法确认地图或现场目标时向专家发送当前游戏截图及识别提示，可能产生费用。专家只提供观察结果，点击仍由本地路线和画面复核决定。命令行可在 `--collect-map all --hunt-chests` 后添加 `--hunt-expert` 开启。
+
+[分区攻略](knowledge/map_collection.json) 收录 20 章的 55 张 GameWith 分区攻略及 148 个宝箱点位，尚未逐一实机验证。另用 [BD2DB](https://browndust2-db.souseha.com/tw/maps) 补齐布伦城等攻略缺口。外部标记仅用于定位，若游戏实际显示缺箱且没有可匹配的攻略位置，会保留缺口并暂停。各章的 `url` 指向 GameWith 攻略页，「宝箱の場所」一节提供大地图和现场图（[第 1 章](https://gamewith.jp/browndust2/561421)、[第 8 章](https://gamewith.jp/browndust2/565453)）。
+
+程序将[攻略大地图的道路轮廓和标记](knowledge/map_guides.json)与游戏里的区域地图对齐，沿可通行的道路前往附近的观察点。直路上用小地图核对位移，连续短点前进。遇到拐角、偏航或失去定位时重新看图。若图形未匹配，会尝试已实测的点位或文字方位。
+
+**寻宝记录** 可预览各区的计划路线。走近后再识别箱体，只有同一区域的游戏宝箱计数增加才确认开箱。传送阵须现场确认由灰转亮才计入「本轮点亮」，其余灰阵保留为待核实。
+
+翻到相邻分区的地图只会记为预览。程序会尝试通过已识别的入口进入分区，等角色到达并重新开图后才登记到访。旧记录里翻完地图但仍缺宝箱的章节会重新排队。若本轮仍有箱子没找到，程序会把该章列入 `collection.json` 的 `deferred_packs` 并继续下一章。路线走完时仍可按各区的 `chests` 查看游戏实际计数。
+
+**剧情进度可能限制通行。** 实测中，第 3 章布伦下水道深处、第 4 章凯洛山中心处、第 5 章亚拉里克遗迹和第 10 章官邸的部分入口会随当前任务状态关闭。地图能显示箱数时，角色也可能暂时无法进入。入口开放后，在「攻略寻宝」中选择「指定章节」，点「重新盘点」刷新计数，再点「自动寻宝」继续寻找缺箱。已收齐的分区会自动跳过。
+
+### 本地模型和专家模型如何搭配？
+
+1. 在「模型与 API」点「主模型」。如果项目已指向本机 Qwen，可保留「项目配置」，也可选择「本地模型」。在这一栏选择远程服务，会将普通视觉判断交给远端。
+2. 点「专家模型」，打开「启用专家模型」开关。保留「项目配置 · DeepSeek」可以沿用项目的 `DEEPSEEK_MODEL` 和 `DEEPSEEK_API_KEY`，主线推图还可单独选择是否联网查攻略。
+3. 想用其他视觉模型时，在「专家模型」选「自定义兼容 API」。填写 Base URL、该服务自己的 API Key 和模型 ID，再点「保存并使用」。支持远程 HTTPS 或本机 HTTP。无需密钥的本机服务可留空。选择此项会关闭 DeepSeek 搜索，不会沿用主模型或 DeepSeek 的密钥。
+4. 自定义专家模型需支持 OpenAI Chat Completions，接受 `image_url` 格式的内嵌 JPEG，并能按提示返回包含动作和坐标的 JSON。可读取模型列表或手填模型 ID。读取列表无法验证视觉能力。如果 `/models` 返回 404 或 405，会保留手填的模型 ID 并提示未验证。无法解析动作时会暂停。
+
+命令行也可用 `EXPERT_PROVIDER=openai`、`EXPERT_BASE_URL`、`EXPERT_MODEL` 和 `EXPERT_API_KEY` 配置独立专家模型。未指定时保留 DeepSeek 配置。两种模式都沿用现有的求助条件和操作限制。
+
+| 情况 | 谁来判断 |
+| --- | --- |
+| 常见对话、领奖等画面 | 开启快速识别后，模板或 OCR 命中时通常直接给出动作 |
+| 寻路、一次性弹窗、机关 | 通常由主模型看图并提出下一步 |
+| 需要专家模型协助 | 专家模型开启且已配置时，主模型主动求助、动作置信度过低（常规低于 65%，解谜低于 40%）、反复点击或解谜尝试达到 36 步，都可能触发求助。连续停滞 2 步且快速识别未命中，也可以直接请专家模型判断 |
+| 专家模型给出动作 | 在本机复核当前动作，下一步重新判断。主模型启动失败时仍需先修复主模型连接 |
+| 主模型请求攻略 | 启用 DeepSeek 搜索时，将查到的攻略交回主模型重新判断。关闭搜索后，专家模型看图仍可能发送截图、近期操作记录及相关提示，并产生费用 |
+
+「模型与 API」右上角的「如何分工？」可随时查看以上规则。回放中点「专家模型参与」可看本轮的主模型、专家模型和两者共同参与的步数。该统计依据步骤日志，包含被安全检查拦下的建议，无法用于核对账单。
 
 ## 为什么需要「大模型 CUA」来推 BD2 主线？（对比传统模板脚本）
 
@@ -15,7 +80,7 @@
 - 不少主线卡点会直接提示 **「无法自动进行的探索」**，游戏自带自动寻路彻底失效；
 - 还有像 **「依次启动魔力装置（三猫雕像）」** 这类需要观察亮灯反馈、记住错误分支并前缀回溯的**顺序机关解谜**。
 
-助手先用本地图标与 OCR 识别确定的操作，其他画面交给本地视觉模型，遇到难题可按需请教云端专家。
+助手先用本地图标与 OCR 识别确定的操作，其他画面交给本地视觉模型，遇到难题可按需请教专家模型。
 
 ## 功能介绍
 
@@ -57,7 +122,7 @@
 | 指标 | 实测结果 | 说明 |
 | :--- | :--- | :--- |
 | **本地 VLM 接管率** | **96.3%**（889 / 923 步） | 本机 oMLX 运行 4-bit 视觉大模型（如 `Qwen4-35B-A3B`），零 API 费用 |
-| **云端专家升级率** | **3.3%**（30 / 923 步） | 仅在陌生教学界面、自动寻路失效或低置信度时按需请教 DeepSeek Flash |
+| **专家模型升级率** | **3.3%**（30 / 923 步） | 仅在陌生教学界面、自动寻路失效或低置信度时按需请教 DeepSeek Flash |
 | **安全护栏触发** | **0.4%**（4 / 923 步） | 抽卡/商店/高风险界面硬拦截、防原地连击死循环、防冷却超限 |
 | **常规单步推理耗时** | **中位数 4.43s**（P90 5.54s） | 常规对话/跑图关闭长思维链，兼顾双图对比与快节奏推进 |
 | **连续无人值守记录** | **单轮 442 步连续推图** | 跨对话、箱庭探索、多场战斗结算与防卡死自动脱困 |
@@ -67,7 +132,7 @@
 
 ## 实测准星截图：大模型 CUA 的四大核心优势
 
-> 调试图准星图例：**红色准星** = 本地视觉模型决策（零成本），**蓝色准星** = 云端 DeepSeek Flash 专家升级破局，**绿色标记** = 复用 MFABD2 本地 PaddleOCR 毫秒级快路径。
+> 调试图准星图例：**红色准星** = 本地视觉模型决策（零成本），**蓝色准星** = 专家模型给出的动作，**绿色标记** = 复用 MFABD2 本地 PaddleOCR 毫秒级快路径。
 
 ### 优势 1：零模板泛化——自由识别任意章节的 2.5D 箱庭互动、剧情跳过与战斗布阵
 
@@ -82,10 +147,10 @@
 ### 实例 2：识别一次性主线教学弹窗
 
 主线推进途中突然插入「炼金术天赋技能（临时同行）」一次性教学界面。本地模型识别到陌生界面且置信度偏低后，**自动升级给云端 DeepSeek Flash**：
-- 云端专家一眼锁定带金色高亮框和手指提示的卡片，精准点击 `(810, 790)`（蓝色准星）；
+- 专家模型一眼锁定带金色高亮框和手指提示的卡片，精准点击 `(810, 790)`（蓝色准星）；
 - 当前版本只在解谜场景保留机关攻略。教学或战斗按钮重新按本帧定位，临时建议的坐标不会写入攻略库。
 
-![云端专家解决一次性主线教学弹窗](docs/assets/04_cloud_expert_tutorial.jpg)
+![专家模型解决一次性主线教学弹窗](docs/assets/04_cloud_expert_tutorial.jpg)
 
 ---
 
@@ -130,7 +195,7 @@ flowchart TD
     C -- "命中高频状态" --> G["执行动作 / 安全暂停"]
     C -- "其余画面" --> D["本地 oMLX Qwen4<br/>当前帧 960px；解谜或停滞时附上 480px 前帧<br/>紧凑 JSON 与按需解谜推理"]
     D -- "正常高置信度" --> F["安全硬拦截<br/>严禁抽卡/商店/消费点击"]
-    D -- "低置信度 / 陌生教学 / 连续卡死" --> E["DeepSeek Flash 云端专家<br/>视觉判断与联网查攻略<br/>解谜时可记录机关线索"]
+    D -- "低置信度 / 陌生教学 / 连续卡死" --> E["专家模型<br/>兼容 API 看图或 DeepSeek 看图与搜索<br/>解谜时可记录机关线索"]
     E --> F
     F --> G
     G --> H["逐步记录 trace.jsonl，滚动保留 50 张截图<br/>快路径纯等待默认略过截图；暂停时保存求助包"]
@@ -155,7 +220,7 @@ flowchart TD
 | 你的电脑配置 | AI 自动推荐的主视觉后端 | 游戏操控层 |
 | :--- | :--- | :--- |
 | **Apple Silicon Mac (≥ 32GB 内存)** | 本机 **oMLX** + 30B–35B MoE 4-bit VLM（如 Qwen4-35B-A3B），纯本地高速零费用 | 开箱即用 **PlayCover MAA** (`MaaTools`) |
-| **Apple Silicon Mac (16–24GB 内存)** | 本机 **oMLX / Ollama** + 7B–9B VLM + 开启云端 DeepSeek Flash 专家兜底 | 开箱即用 **PlayCover MAA** (`MaaTools`) |
+| **Apple Silicon Mac (16–24GB 内存)** | 本机 **oMLX / Ollama** + 7B–9B VLM + 开启云端 DeepSeek Flash 专家模型兜底 | 开箱即用 **PlayCover MAA** (`MaaTools`) |
 | **Windows / Linux + NVIDIA GPU** | 本机 **vLLM / Ollama / LM Studio**（OpenAI 兼容接口） | 按 [适配指南](skills/bd2-story-cua/references/adaptation-guide.md) 将 `controller.py` 切换为 MaaFramework `Win32Controller` 或 `AdbController` |
 | **轻薄本 / 无独显** | 任意公网 OpenAI 兼容云端 VLM（OpenRouter / 百炼 Qwen-VL / 硅基流动 / DeepSeek 等，自动继承系统代理） | PlayCover / Win32 / ADB 皆可 |
 
@@ -193,7 +258,7 @@ PY=~/Applications/MFABD2/python/bin/python3
 # 1) 跑单元测试（验证坐标映射、消费拦截护栏、代理分流、绿圈检测）
 $PY -m unittest discover -s tests -v
 
-# 2) 三路连通性自检（主 VLM + 可选 DeepSeek + PlayCover 截屏）
+# 2) 三路连通性自检（主 VLM + 可选专家模型 + PlayCover 截屏）
 $PY main.py --check
 
 # 3) Dry-Run 准星校准（只截屏画准星，绝不发送真实点击）
@@ -212,7 +277,16 @@ $PY main.py --max-steps 30
 | `--dry-run` | `False` | 校准模式：只输出带准星的截图和日志，不真实点击游戏 |
 | `--story-mode {skip,read}` | `skip` | `skip` 尽量点右上角跳过剧情；`read` 缓慢推进对话不强跳 |
 | `--battle-mode {auto,pause}` | `auto` | `auto` 普通小怪自动开打，战败自动暂停；`pause` 一进布阵立刻交由人工 |
-| `--no-expert` | `False` | 禁用云端 DeepSeek 专家，纯本地零费用运行 |
+| `--no-expert` | `False` | 禁用专家模型和搜索。主视觉模型仍使用配置的服务 |
+| `--hunt-chests` | `False` | 搭配 `--collect-map current`（当前地图）、`--collect-map chapter --chapter N`（第 1–20 章）或 `--collect-map all`（全部已解锁主线卡带）。例如 `$PY main.py --hunt-chests --collect-map chapter --chapter 8 --max-steps 30` |
+| `--no-field-chests` | `False` | 跳过地图宝箱，保留主线与机关交互 |
+| `--no-quick-explore` | `False` | 关闭快速探索入口和「自动进行」，普通战斗仍遵循战斗模式 |
+| `--no-auto-puzzle` | `False` | 识别到解谜场景时暂停，交给玩家 |
+| `--puzzle-thinking` / `--no-puzzle-thinking` | 沿用环境配置 | 开启或关闭解谜时的深度思考 |
+| `--no-knowledge-base` | `False` | 停用本地攻略库 |
+| `--no-guide-learning` | `False` | 关闭新攻略写入，仍可查表。模拟运行始终不写入 |
+| `--no-web-search` | `False` | 关闭联网搜索，仍可单独使用专家模型看图 |
+| `--save-wait-screenshots` | `False` | 快速识别的等待步骤也保留截图 |
 | `--no-fast-path` | `False` | 禁用本地 PaddleOCR 快路径，每步全走视觉模型 |
 | `--dual-frame {adaptive,always,off}` | `adaptive` | 常规只发当前帧，解谜或疑似停滞时附上前帧。可强制双图或单图 |
 | `--always-dual-frame` | `False` | 等同 `--dual-frame always` |
@@ -225,7 +299,7 @@ $PY main.py --max-steps 30
 ## 安全红线与防翻车设计
 
 - **绝对防误消费护栏**：在 `vlm_client.py` 的 `parse_decision_json()` 中硬编码拦截 `shop_or_gacha` 场景——只要模型识别出抽卡、商店、钻石消耗或装备分解界面，**无论模型输出什么动作都强制覆写为 `pause_for_human`**。
-- **自动停滞与死循环保护**：64×36 灰度帧 MSE 连续停滞或同半径连击 3 次自动触发专家破局，仍无效则暂停并保存 `runs/latest_help.png` + `runs/latest_help.json`，同时弹出 macOS 系统横幅通知与提示音。
+- **自动停滞与死循环保护**：64×36 灰度帧 MSE 连续停滞或同半径连击 3 次自动触发专家模型破局，仍无效则暂停并保存 `runs/latest_help.png` + `runs/latest_help.json`，同时弹出 macOS 系统横幅通知与提示音。
 - **代理自动分流**：本机回环地址（`127.0.0.1` / `localhost`）自动关闭系统代理避免 `Direct IP access is not allowed`，公网 API 自动保留系统代理。
 
 ---
@@ -238,9 +312,13 @@ bd2-story-cua/
 ├── config.py                    # 集中配置、.env 解析与统一 ActionDecision 数据结构
 ├── controller.py                # MaaFramework PlayCoverController 封装与 [0,1000] 归一化映射
 ├── vlm_client.py                # OpenAI 兼容主视觉客户端（双图对比、动态思考链、消费硬拦截）
-├── deepseek_expert.py           # 云端 DeepSeek Flash 视觉专家与联网攻略搜索（含费用/冷却上限）
+├── deepseek_expert.py           # 兼容接口的专家模型与 DeepSeek 攻略搜索（含费用/冷却上限）
 ├── fast_path.py                 # 复用 MFABD2 本地 PaddleOCR 模型的毫秒级自动战斗/战败快路径
 ├── guardrails.py                # MSE 停滞护栏、绿圈⭕/红叉❌差分检测、准星标注图与求助包导出
+├── macOS/                       # SwiftUI 前端与 SwiftPM 单元测试
+├── script/build_and_run.sh      # 原生应用构建、签名及运行入口
+├── gui_control.py               # 可选的 GUI 事件与接管协议
+├── MAA-Story.command            # 双击打开图形界面
 ├── run_cua.command              # macOS 一键双击启动脚本（自动探测 Python 环境）
 ├── tests/test_cua_core.py       # 核心逻辑离线单元测试套件
 ├── docs/assets/                 # 实测带准星效果展示截图

@@ -6,7 +6,7 @@ knowledge_base.py — 《棕色尘埃2》本地主线解谜攻略资料库检索
    以及个人运行期自动积累的 `knowledge/learned_puzzles.json`（被 .gitignore 忽略）；
 2. 毫秒级关键词匹配：根据本地 OCR 识别到的右上角主线任务文字，或模型思考内容，
    在开始试错前就将对应的机关解法、密码或卡点排查步骤注入上下文；
-3. 自动沉淀（Self-Growing）：当 DeepSeek 联网查到新关卡攻略时自动写入 `learned_puzzles.json`，
+3. 自动沉淀（Self-Growing）：当专家模型提供新关卡攻略时自动写入 `learned_puzzles.json`，
    方便后续复用或人工审核后提 PR 合并到主库。
 """
 
@@ -155,7 +155,7 @@ class StoryKnowledgeBase:
         puzzle_type: str = "puzzle",
     ) -> bool:
         """
-        将 DeepSeek 新查到的有效攻略自动沉淀到 `knowledge/learned_puzzles.json`，
+        将专家模型提供的有效攻略自动沉淀到 `knowledge/learned_puzzles.json`，
         去重避免重复写入同一条任务记录。返回 True 表示新增成功。
         """
         clean_title = (quest_title or "").strip()
@@ -171,7 +171,7 @@ class StoryKnowledgeBase:
         # 读取已有 learned 文件
         data = {
             "schema_version": 1,
-            "description": "运行期通过 DeepSeek 联网自动沉淀的本地攻略草稿（已 gitignore，可审核后合入 story_puzzles.json）",
+            "description": "运行期由专家模型提供的本地攻略草稿（已 gitignore，可审核后合入 story_puzzles.json）",
             "entries": [],
         }
         if self.learned_path.exists():

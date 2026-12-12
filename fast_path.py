@@ -120,8 +120,11 @@ def _defeat_pause(text: str) -> ActionDecision:
 class LocalOCRFastPath:
     """复用 MFABD2 随附的 MaaFramework 模板和 PaddleOCR 资源。"""
 
-    def __init__(self, mfabd2_root: Path, enabled: bool = True) -> None:
+    def __init__(self, mfabd2_root: Path, enabled: bool = True, *,
+                 enable_field_chests: bool = True, enable_quick_explore: bool = True) -> None:
         self.enabled = enabled
+        self.enable_field_chests = enable_field_chests
+        self.enable_quick_explore = enable_quick_explore
         self.ocr_dir = mfabd2_root / "resource" / "base" / "model" / "ocr"
         self.image_dir = mfabd2_root / "resource" / "base" / "image"
         self._resource = None
@@ -156,7 +159,7 @@ class LocalOCRFastPath:
             if self._templates_ready:
                 # 单独加载项目内的小尺寸箱体模板，继续使用同一个 Maa 识别器。
                 chest_dir = Path(__file__).resolve().parent / "assets" / "field"
-                if chest_dir.is_dir():
+                if self.enable_field_chests and chest_dir.is_dir():
                     self._chests_ready = bool(res.post_image(chest_dir).wait().succeeded)
                 for name in ("UI_Skip.png", "Talk_Status.png"):
                     try:
@@ -369,13 +372,14 @@ class LocalOCRFastPath:
             return bgr_img
         return np.asarray(Image.fromarray(bgr_img).resize((1280, 720), Image.Resampling.BILINEAR))
 
-    def detect_interaction_hand(self, bgr_img: np.ndarray) -> Optional[tuple[float, float]]:
+    def detect_interaction_hand(self, bgr_img: np.ndarray, *, node=None) -> Optional[tuple[float, float]]:
         """查找当前画面上已亮起的交互手形，仅提供给模型判读，不生成动作。"""
         if not self.enabled or not self._ready or not self._templates_ready or not bgr_img.size:
             return None
         img = self._template_frame(bgr_img)
         # 沿用 MFABD2 Collect_Navigation 的窄 ROI、绿幕和阈值，避免将空槽误认成手形。
-        hit = self._match_template(img, "IcoHand.png", (828, 519, 91, 90), 0.90)
+        hit = (self._recognize(img, node.type, node.param) if node else
+               self._match_template(img, "IcoHand.png", (828, 519, 91, 90), 0.90))
         if hit is None:
             return None
         x, y, w, h = hit.box
@@ -386,7 +390,7 @@ class LocalOCRFastPath:
 
     def quick_exploration_action(self, bgr_img):
         """复核模型建议的探索操作，可能是地图入口或已打开的详情页。"""
-        if not self.enabled or not self._ready:
+        if not self.enabled or not self._ready or not self.enable_quick_explore:
             return None
         img = self._template_frame(bgr_img)
         return self._quick_explore_map(img) or self._exploration_detail(img, allow_exploration=True, auto_battle=True)
@@ -408,7 +412,9 @@ class LocalOCRFastPath:
             button = self._match_ocr(img, labels, (979, 627, 210, 72), threshold=0.86)
             if button and self._match_ocr(img, ["^前往当前探索$", "^前往當前探索$"], (105, 630, 223, 67)):
                 if button.text in ("自动进行", "自動進行"):
-                    return self._click("quest_map", "explore_auto", "点击探索详情右下的自动进行", button.box)
+                    if allow_exploration and self.enable_quick_explore:
+                        return self._click("quest_map", "explore_auto", "点击探索详情右下的自动进行", button.box)
+                    return None
                 # 只有两个战力标签及数字都可读时才比较。章节难度、角色立绘上的叉均不是开战依据。
                 reason = "手动战斗模式，等待玩家开战"
                 if auto_battle:
@@ -429,9 +435,9 @@ class LocalOCRFastPath:
                                       source="fast_path", fast_path_rule="explore_battle", thought=reason, pause_reason=reason)
         return None
 
-    def field_chest_action(self, img, recent_chest):
+    def field_chest_action(self, img, recent_chest, *, field_confirmed=False):
         """只在可见主线地图上顺路拾取。先点箱体靠近，手掌亮起后才点交互。"""
-        if not self._chests_ready or recent_chest == "field_chest_open":
+        if not self.enable_field_chests or not self._chests_ready or recent_chest == "field_chest_open":
             return None
         from maa.pipeline import JRecognitionType, JTemplateMatch
         # 箱锁和箱盖在半尺寸仍有清晰纹理。排除顶栏、底栏，兼容移动中的镜头。
@@ -443,7 +449,7 @@ class LocalOCRFastPath:
         if hit is None:
             return None
         x, y, w, h = hit.box
-        if np.max(small[y:y+h, x:x+w]) < 120 or self.read_quest_tracker(img)[1] is None:
+        if np.max(small[y:y+h, x:x+w]) < 120 or (not field_confirmed and self.read_quest_tracker(img)[1] is None):
             return None
         if recent_chest:
             # 走近后角色可能挡住部分箱体。用仍然可见的箱体和本帧手掌同时确认，避免点到 NPC。
@@ -502,7 +508,8 @@ class LocalOCRFastPath:
         img = self._template_frame(bgr_img)
 
         # 详情页没有地图宝箱，先读它的固定底栏，避免扫描整张战前立绘。
-        explore_shortcuts = allow_quick_explore and allow_field_interaction and story_mode == "skip"
+        # 探索快捷入口可独立关闭。已进入战前页时仍由战斗策略与战力校验决定是否开战。
+        explore_shortcuts = self.enable_quick_explore and allow_quick_explore and allow_field_interaction and story_mode == "skip"
         detail = self._exploration_detail(img, allow_exploration=explore_shortcuts, auto_battle=allow_quick_explore)
         if detail is not None:
             # 结算覆盖层有时仍露出底层 HUD，显式战败必须优先于新的开战点击。
@@ -551,7 +558,7 @@ class LocalOCRFastPath:
                         return _defeat_pause(title.text)
 
         # 地图上先处理看得见的箱子，再继续自动寻路或打开快速探索页。解谜期间保留机关线索。
-        if allow_field_interaction:
+        if allow_field_interaction and self.enable_field_chests:
             chest = self.field_chest_action(img, recent_chest)
             if chest is not None:
                 return chest
