@@ -389,11 +389,109 @@ class LocalOCRFastPath:
         return round((x + w / 2) * 1000 / 1280, 1), round((y + h / 2) * 1000 / 720, 1)
 
     def quick_exploration_action(self, bgr_img):
-        """复核模型建议的探索操作，可能是地图入口或已打开的详情页。"""
+        """复核探索建议。优先检查前景弹窗，避免穿透遮罩点到底下的任务栏。"""
         if not self.enabled or not self._ready or not self.enable_quick_explore:
             return None
         img = self._template_frame(bgr_img)
-        return self._quick_explore_map(img) or self._exploration_detail(img, allow_exploration=True, auto_battle=True)
+        decision = (self._exploration_popup(img) or self._quick_explore_map(img)
+                    or self._exploration_detail(img, allow_exploration=True, auto_battle=True))
+        return self._check_exploration_defeat(img, decision)
+
+    def _check_exploration_defeat(self, img, decision):
+        # 结算覆盖层有时仍露出底层 HUD。快速识别和模型复核都优先检查战败。
+        if decision is not None:
+            defeat = self._match_ocr(img, DEFEAT_WORDS, (300, 8, 780, 372), threshold=0.35)
+            if defeat is not None:
+                return _defeat_pause(defeat.text)
+        return decision
+
+    def _exploration_guide(self, img):
+        """通关后的指南是进度展示，等盖章结束后点击书外的实际入口。"""
+        # 先用书页下半部的白底筛选。普通地图和战斗不需要多做 OCR。
+        if img[393:568:60, 450:820:160].min() < 200:
+            return None
+        labels = {r.text.strip() for r in self._ocr_lines(img, (405, 74, 194, 318)) if r.score >= .90}
+        if ("指南" not in labels or not labels.intersection({"主线探索", "主線探索"})
+                or "完成" not in labels):
+            return None
+        # 转场时「极难」一栏尚在解锁，不能点击列表文字或页签。
+        if _pale_button_row(img, (974, 1154), 622, 678) is not None:
+            button = self._match_ocr(img, ["^前往游戏卡珍藏集$", "^前往遊戲卡珍藏集$"],
+                                     (933, 602, 258, 91), threshold=.90)
+            if button:
+                return self._click("popup", "explore_guide", "主线通关指南，点击「前往游戏卡珍藏集」", button.box)
+        return ActionDecision(scene="popup", action="wait", source="guardrail", wait_sec=.8,
+                              thought="等待通关指南显示「前往游戏卡珍藏集」")
+
+    def _exploration_popup(self, img):
+        """只接受主线难度及快速探索两种免费弹窗。坐标来自右键的实时文字框。"""
+        # 先采样两枚按钮的空白边缘，避免在普通行走和战斗画面增加 OCR 开销。
+        start = _pale_button_row(img, (523, 611, 661, 756), 500, 557) is not None
+        go = _pale_button_row(img, (475, 600, 677, 809), 408, 467) is not None
+        if start == go:
+            return None
+        # 整窗只识别一次，保留完整战力数字，同时检查奖励区有无消费提示。
+        roi = (436, 151, 400, 417) if start else (364, 263, 552, 205)
+        lines = self._ocr_lines(img, roi)
+
+        def hit(pattern, left, right, top, bottom):
+            # 标题、按钮和战力各自限区。模糊或多个候选都不能授权点击。
+            matches = [r for r in lines if r.box and r.score >= .86
+                       and left <= r.box[0] + r.box[2]/2 <= right
+                       and top <= r.box[1] + r.box[3]/2 <= bottom
+                       and re.fullmatch(pattern, r.text.strip())]
+            return matches[0] if len(matches) == 1 else None
+
+        # 「再次挑战」会回到已经通关的普通难度。只在本帧明确说明没有奖励时取消。
+        if start and hit(r"再次挑[战戰]任[务務]", 550, 730, 195, 235):
+            cancel = hit("取消", 450, 625, 492, 530)
+            if (cancel and hit(r"同意", 655, 830, 492, 530)
+                    and hit(r".*不[会會][发發]放[奖獎][励勵].*", 440, 840, 338, 377)):
+                return self._click("popup", "explore_cancel_replay", "已通关且重玩不发奖励，取消再次挑战", cancel.box)
+            return ActionDecision(scene="popup", source="guardrail", action="wait", wait_sec=.8,
+                                  thought="等待确认再次挑战提示与取消按钮，不重开已通关的任务")
+        if start:
+            # 只有领取新任务才需要验证目标难度和战力。
+            difficulty = r"(?:[①②③ⅡⅢⅠI123]+\s*)?(?:困[难難]|[极極][难難]|超困[难難])[难難]度[?？]?"
+            if not hit(difficulty, 560, 716, 168, 211):
+                return None
+            prompt = hit(r".*是否[开開]始主[线線]任[务務][?？]?", 460, 816, 212, 245)
+            cancel = hit("取消", 510, 629, 514, 547)
+            button = hit("[领領]取探索", 653, 768, 514, 547)
+            label, rule = "领取探索", "explore_accept"
+        else:
+            if not hit("[进進]行快速探索", 554, 723, 266, 306):
+                return None
+            # 此处只打开探索界面，不切换难度。徽章会被读作「①普通难度」或单独的罗马数字，
+            # 因此以标题、前往问句和左右两个按钮验证导航，不依赖难度副标题。
+            prompt = hit(r".*是否前往快速探索界面[?？]?", 372, 900, 347, 393)
+            cancel = hit("取消", 452, 624, 420, 454)
+            button = hit("立刻前往", 656, 828, 420, 454)
+            label, rule = "立刻前往", "explore_go"
+
+        # 标题已确认但按钮模糊时短等复读，不能把同帧退给模型猜测落点。
+        missing = [name for name, found in (("提示正文", prompt), ("取消", cancel), (label, button)) if not found]
+        if any(re.search(r"消耗|支付|[购購][买買]|花[费費]|扣除", r.text) for r in lines):
+            missing.append("免费条件")
+        if missing:
+            return ActionDecision(scene="popup", source="guardrail", action="wait", wait_sec=.8,
+                                  thought=f"主线探索「{label}」未确认：{'、'.join(missing)}")
+        if start:
+            # 与详情页同样保留战力保护。先核实上下行标签，再分别读右边的数字。
+            recommended = hit(r"推[荐薦][战戰][斗鬥]力", 451, 569, 259, 289)
+            current = hit(r"[当當]前[战戰][斗鬥]力", 451, 569, 294, 324)
+            number = r"[⚔×]?\s*(?:[1-9][0-9]{0,2}(?:[,，][0-9]{3})+|[1-9][0-9]*)"
+            need = hit(number, 710, 815, 259, 289) if recommended else None
+            have = hit(number, 710, 815, 294, 324) if current else None
+            reason = "主线难度弹窗的战斗力未读清，请核对"
+            if need and have and min(need.score, have.score) >= .90:
+                actual, target = (int(re.sub(r"\D", "", r.text)) for r in (have, need))
+                if actual >= target:
+                    return self._click("popup", rule, f"战力 {actual} ≥ 推荐 {target}，点击「{label}」", button.box)
+                reason = f"当前战力 {actual} 低于推荐 {target}，等待玩家决定是否开始主线"
+            return ActionDecision(scene="popup", source="fast_path", action="pause_for_human", confidence=.99,
+                                  fast_path_rule=rule, thought=reason, pause_reason=reason)
+        return self._click("popup", rule, f"确认快速探索弹窗，点击「{label}」", button.box)
 
     def _quick_explore_map(self, img):
         """任务栏入口可能与宝箱同帧，主循环先处理宝箱再查入口。"""
@@ -401,6 +499,53 @@ class LocalOCRFastPath:
             button = self._match_ocr(img, ["^进行快速探索$", "^進行快速探索$"], (993, 143, 248, 50))
             if button and self._match_ocr(img, ["主线|主線"], (975, 85, 145, 44)):
                 return self._click("quest_map", "quick_explore", "点击任务栏下的进行快速探索", button.box)
+        return None
+
+    def _finished_story(self, img, previous_rule):
+        """已通关的主线只提供无奖励重玩。由该提示进入剧情卡栏，核对编号后换章。"""
+        if not self._templates_ready:
+            return None
+        if previous_rule in ("explore_packs", "explore_story_tab"):
+            # 不接管玩家自己打开的卡栏。复用寻宝的剧情标签、封面、编号和播放标记识别。
+            from map_vision import _packs
+            from map_collection import pack_targets
+            from map_shelf_vision import verified_packs
+            shelf = _packs(self, img)
+            if shelf and shelf.get("story_selected") is False:
+                x, y = shelf["story_tab"]
+                return ActionDecision(scene="quest_map", action="click", x=x, y=y, confidence=.99,
+                                      source="fast_path", fast_path_rule="explore_story_tab", thought="切换到剧情游戏卡")
+            if shelf and shelf.get("story_selected") is True:
+                cards, current = verified_packs(self, img, pack_targets(self, img))
+                # 已完成极难的卡面下没有进度条。只接受明确写着可进行困难或极难的剧情卡，
+                # 并按章号而非置顶顺序选择。未核实的中间章号不能当成已完成。
+                labels = [r for r in self._ocr_lines(img, (34, 633, 1208, 36))
+                          if r.box and r.score >= .90 and re.fullmatch(
+                              r"[ⅡⅢ②③I23]*可[进進]行(?:困|[极極])[难難][难難]度", r.text.strip())]
+                if current:
+                    for chapter in range(current + 1, 21):
+                        if chapter not in cards:
+                            break
+                        x, y = cards[chapter]
+                        if any(abs(r.box[0] + r.box[2]/2 - x*1.28) < 40 for r in labels):
+                            return ActionDecision(scene="quest_map", action="click", x=x, y=y, confidence=.99,
+                                                  source="fast_path", fast_path_rule="explore_next_pack",
+                                                  thought=f"第 {current} 章仅可重玩，进入有待挑战难度的第 {chapter} 章")
+            return ActionDecision(scene="quest_map", action="wait", wait_sec=.8, source="guardrail",
+                                  thought="等待核实剧情卡栏的当前章与下一章编号，不重玩已完成的主线")
+
+        # 只有真正的主线重玩提示和同一帧亮起的游戏卡入口同时存在才会切换。
+        if not self._match_template(img, "UI_QuickPack_GE.png", (476, 610, 170, 90), .85):
+            return None
+        if not self._match_ocr(img, ["^再次挑战主线任务$", "^再次挑戰主線任務$"], (995, 110, 201, 39), threshold=.92):
+            return None
+        from map_vision import _field
+        field = _field(self, img)
+        if field and field.get("pack_button") and not field.get("moving"):
+            x, y = field["pack_button"]
+            return ActionDecision(scene="quest_map", action="click", x=x, y=y, confidence=.99,
+                                  source="fast_path", fast_path_rule="explore_packs",
+                                  thought="主线仅可再次挑战，打开剧情卡栏查找下一章")
         return None
 
     def _exploration_detail(self, img, *, allow_exploration, auto_battle):
@@ -485,7 +630,7 @@ class LocalOCRFastPath:
 
     def check(self, bgr_img: np.ndarray, story_mode: str = "skip", *, allow_field_interaction=True,
               recent_story=False, allow_dialogue=True, allow_quick_explore=True,
-              after_skip_confirm=False, recent_chest="") -> Optional[ActionDecision]:
+              after_skip_confirm=False, recent_chest="", previous_rule="") -> Optional[ActionDecision]:
         """从纯像素和高频状态开始短路；每一次点击都需要同帧的界面证据。"""
         if not self.enabled or not bgr_img.size:
             return None
@@ -507,16 +652,21 @@ class LocalOCRFastPath:
         # Maa 模板以 1280×720 制作。仅缩放识别用副本，保持原始截图和游戏坐标系。
         img = self._template_frame(bgr_img)
 
+        # 进入战斗后的灰黑加载页并非纯黑。核对中央原生标识，避免模型照着上一帧重复点战斗。
+        sample = img[40:704:12, ::12]
+        if (self._templates_ready and np.mean(np.all((sample >= 19) & (sample <= 25), axis=2)) > .98
+                and self._match_template(img, "UI_loading_black.png", (501, 290, 266, 119), .88)):
+            return ActionDecision(scene="loading", action="wait", wait_sec=.6, confidence=.99,
+                                  source="fast_path", fast_path_rule="loading_logo", thought="已识别加载标志，等待转场")
+
         # 详情页没有地图宝箱，先读它的固定底栏，避免扫描整张战前立绘。
         # 探索快捷入口可独立关闭。已进入战前页时仍由战斗策略与战力校验决定是否开战。
         explore_shortcuts = self.enable_quick_explore and allow_quick_explore and allow_field_interaction and story_mode == "skip"
-        detail = self._exploration_detail(img, allow_exploration=explore_shortcuts, auto_battle=allow_quick_explore)
+        detail = (self._exploration_popup(img) or self._exploration_guide(img)) if explore_shortcuts else None
+        if detail is None:
+            detail = self._exploration_detail(img, allow_exploration=explore_shortcuts, auto_battle=allow_quick_explore)
         if detail is not None:
-            # 结算覆盖层有时仍露出底层 HUD，显式战败必须优先于新的开战点击。
-            defeat = self._match_ocr(img, DEFEAT_WORDS, (300, 8, 780, 372), threshold=0.35)
-            if defeat is not None:
-                return _defeat_pause(defeat.text)
-            return detail
+            return self._check_exploration_defeat(img, detail)
 
         if allow_dialogue:
             dialogue = self.dialogue_action(img, story_mode)
@@ -592,7 +742,7 @@ class LocalOCRFastPath:
         if reward is not None:
             return reward
         if explore_shortcuts:
-            explore = self._quick_explore_map(img)
+            explore = self._quick_explore_map(img) or self._finished_story(img, previous_rule)
             if explore is not None:
                 return explore
 

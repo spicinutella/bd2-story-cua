@@ -2,7 +2,7 @@
 
 **《棕色尘埃 2》主线推图与寻宝助手 · Apple Silicon Mac · macOS 14+**
 
-[下载 v1.1.0 App 和配套脚本](https://github.com/spicinutella/bd2-story-cua/releases/download/v1.1.0/MAA-Story-v1.1.0-macOS-arm64.zip) · [发布说明](https://github.com/spicinutella/bd2-story-cua/releases/tag/v1.1.0) · [让 AI 助手部署](#skill) · [手动安装](#install) · [界面指南](#interface) · [命令行](docs/CLI.md)
+[下载 v1.1.1 App 和配套脚本](https://github.com/spicinutella/bd2-story-cua/releases/download/v1.1.1/MAA-Story-v1.1.1-macOS-arm64.zip) · [发布说明](https://github.com/spicinutella/bd2-story-cua/releases/tag/v1.1.1) · [让 AI 助手部署](#skill) · [手动安装](#install) · [界面指南](#interface) · [命令行](docs/CLI.md)
 
 MAA Story 现在有原生 macOS App 了。你可以一边看剧情，一边让它处理跑图和对话，遇到战斗再接手。想回旧章节补宝箱时，切到「攻略寻宝」，先查哪张地图还缺箱，再决定从哪里出发。
 
@@ -19,7 +19,7 @@ MAA Story 现在有原生 macOS App 了。你可以一边看剧情，一边让�
 
 > 请用当前项目的 skills/bd2-story-cua/SKILL.md 帮我部署 MAA Story macOS App。先运行环境检测，告诉我哪些组件已就绪、还缺什么。优先复用已有的 MFABD2、PlayCover 和本机视觉模型，保留已有配置和图鉴。缺少依赖或需要远程服务时先说明。配置后做单元测试、连接检查和三步模拟，检查准星并告诉我结果。只做检查，不要开始推图、盘点或寻宝。不要在聊天里索取或打印密钥。
 
-- 如果助手支持安装本地 Skill，可导入整个 [bd2-story-cua 目录](skills/bd2-story-cua)，保留 `scripts/` 和 `references/`。也可以[单独下载 Skill](https://github.com/spicinutella/bd2-story-cua/releases/download/v1.1.0/bd2-story-cua-skill-v1.1.0.zip)。使用时仍需让助手打开完整项目。
+- 如果助手支持安装本地 Skill，可导入整个 [bd2-story-cua 目录](skills/bd2-story-cua)，保留 `scripts/` 和 `references/`。也可以[单独下载 Skill](https://github.com/spicinutella/bd2-story-cua/releases/download/v1.1.1/bd2-story-cua-skill-v1.1.1.zip)。使用时仍需让助手打开完整项目。
 - 想自己看检测结果，在项目根目录运行 `python3 skills/bd2-story-cua/scripts/detect_env.py`。它会列出芯片、内存、Python 依赖、本机模型服务、MFABD2 和默认 MaaTools 端口。分享结果前请隐去个人路径。
 - 当前 App 和游戏控制器支持 Apple Silicon Mac 上的 PlayCover MaaTools。Windows、安卓和模拟器需要开发适配，[适配指南](skills/bd2-story-cua/references/adaptation-guide.md)提供参考。
 
@@ -37,7 +37,7 @@ MAA Story 现在有原生 macOS App 了。你可以一边看剧情，一边让�
 
 ### 2. 打开 App
 
-1. 解压 `MAA-Story-v1.1.0-macOS-arm64.zip`，把整个文件夹放在可写的位置。打开 **`dist/MAAStory.app`**。下载包已编译，另需上表中的游戏、Python 环境和模型服务。
+1. 解压 `MAA-Story-v1.1.1-macOS-arm64.zip`，把整个文件夹放在可写的位置。打开 **`dist/MAAStory.app`**。下载包已编译，另需上表中的游戏、Python 环境和模型服务。
 2. 若出现「选择项目文件夹」，选择同时包含 `main.py`、`config.py`、`gui_control.py` 和 `tests/` 的目录。只选可信目录，App 会运行里面的脚本和测试。
 3. 点齿轮 **⌘,** 打开「设置 → 项目与连接」，核对项目、Python 和 PlayCover 地址。如果选错解释器，在 `.env` 设置 `BD2_CUA_PYTHON` 指向实际的 Python 可执行文件。
 
@@ -49,7 +49,7 @@ App 使用本地临时签名，未经 Apple 公证，macOS 可能阻止打开。
 GitHub 自动生成的 Source code 压缩包只含源码。准备支持 Swift 5.10 或更高版本的 macOS 开发工具链，在项目根目录执行以下命令。
 
 ```bash
-./script/build_and_run.sh --build-only
+STORY_RELEASE_BUILD=1 ./script/build_and_run.sh --build-only
 open dist/MAAStory.app
 ```
 
@@ -80,6 +80,14 @@ open dist/MAAStory.app
 | 想专心推主线 | 关闭「宝箱识别与拾取」。主线和宝箱可能共用交互键，仍需留意误判。 |
 | 想自己解机关 | 关闭「自动解谜」，识别到机关时会暂停。 |
 | 只想试跑一小段 | 保持「不限」未勾选，填写步数上限。等待也可能占一步，15 步不等于 15 次点击。 |
+
+### 快速探索与通关换章
+
+[v1.1.1](docs/release-v1.1.1.md) 增加了主线弹窗识别和通关换章。选择「自动跳过」和「自动战斗」，打开「快速探索」及「辅助功能 → OCR 快速识别」。请确认 MFABD2 的 OCR 和模板资源可用。
+
+1. **开始新难度**时，助手会核对「领取探索」弹窗中的推荐战力和当前战力。战力不足或读不清时会暂停，请自行决定是否继续。弹窗有消费提示或按钮模糊时，助手会等待重新识别。
+2. **等待游戏响应**时，「自动进行」出现加载转圈会先等待。对于已识别的探索按钮，至少等 4 秒才会补点，最多补点一次。同一操作持续 15 秒还没有进展时，助手会暂停。
+3. **通关后**，助手会等指南盖章结束再点「前往游戏卡珍藏集」。明确提示再次挑战不发奖励时会取消重玩。若主线只剩重玩，助手会尝试打开剧情卡栏，按章号查找可进行困难或极难的后续章节。遇到缺失的中间章号会等待核实。手动打开卡栏不会触发这条换章规则。
 
 ### 任务设置 · 攻略寻宝
 

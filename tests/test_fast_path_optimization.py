@@ -26,6 +26,113 @@ class FastPathRulesTests(unittest.TestCase):
         self.fast._match_template = Mock(return_value=None)
         self.fast._match_ocr = Mock(return_value=None)
 
+    def test_exploration_popups_correct_model_coordinates_and_reject_ambiguous_buttons(self):
+        from config import ActionDecision
+        from main import verify_hud_click
+
+        # 用第 405、416 步的文字位置重建 OCR 结果，模拟模型点到通关奖励或正文。
+        def line(text, x, y):
+            return SimpleNamespace(text=text, box=[x-20, y-10, 40, 20], score=.99)
+
+        for rule, thought, old_y, x, y, left, right, body in [
+            ('explore_accept', '困难难度弹窗，点领取探索开始主线战斗', 528, 709, 529, 506, 775,
+             [line('困难难度', 650, 190), line('是否开始主线任务？', 640, 226),
+              line('推荐战斗力', 510, 275), line('当前战斗力', 510, 306),
+              line('16,602', 772, 275), line('34274', 772, 306), line('通关奖励', 639, 381)]),
+            ('explore_go', '困难难度弹窗，点击立刻前往开始探索', 435, 740, 436, 443, 837,
+             [line('进行快速探索', 634, 291), line('Ⅲ 极难难度', 635, 319),
+              line('是否前往快速探索界面？', 790, 370)]),
+            # 第 247–254 步暂停原图把盾牌读成 ①，日志截图则只读出「普通难度」。
+            ('explore_go', '普通难度弹窗，点击立刻前往', 604, 741, 436, 443, 837,
+             [line('进行快速探索', 639, 288), line('①普通难度', 638, 321),
+              line('完成普通难度后，可省略剧情快速进行探索。是否前往快速探索界面？', 635, 369)]),
+        ]:
+            with self.subTest(rule=rule):
+                self.frame.fill(45)
+                self.frame[y-16:y+17, left:right] = 220
+                buttons = [line('取消', 565, y), line('领取探索' if rule == 'explore_accept' else '立刻前往', x, y)]
+                self.fast._ocr_lines = Mock(return_value=body + buttons)
+                result = self.fast.check(self.frame)
+                self.assertEqual((result.action, result.fast_path_rule), ('click', rule))
+                self.assertAlmostEqual(result.x * 1.28, x, delta=.1)
+                self.assertAlmostEqual(result.y * .72, y, delta=.1)
+                for source in ['local', 'deepseek_expert']:
+                    proposal = ActionDecision(source=source, scene='quest_map', action='click', x=558, y=old_y, thought=thought)
+                    fixed = verify_hud_click(proposal, self.fast, self.frame, None, 'skip', False)
+                    self.assertEqual((fixed.x, fixed.y), (result.x, result.y))
+                    self.assertEqual(verify_hud_click(proposal, self.fast, self.frame, None, 'read', False).action, 'wait')
+                # 两个按钮、清晰文字和免费提示都必须成立。手动模式不能被快速路径覆盖。
+                for options in [{'allow_quick_explore': False}, {'allow_field_interaction': False}, {'story_mode': 'read'}]:
+                    self.assertNotEqual(getattr(self.fast.check(self.frame, **options), 'fast_path_rule', None), rule)
+                for bad in [buttons[:1], buttons[1:], buttons * 2, buttons + [line('消耗钻石', 640, 380)]]:
+                    self.fast._ocr_lines.return_value = body + bad
+                    self.assertEqual(self.fast.check(self.frame).action, 'wait')
+                if rule == 'explore_go':
+                    self.fast._ocr_lines.return_value = body[:-1] + buttons
+                    self.assertIn('提示正文', self.fast.check(self.frame).thought)
+                    self.fast._ocr_lines.return_value = [body[0], line('普通难度', 640, 321), body[-1]] + buttons
+                    self.assertEqual(self.fast.check(self.frame).fast_path_rule, 'explore_go')
+                if rule == 'explore_accept':
+                    # 战力不能截断首位，也不能把不完整的数字当成低推荐值。
+                    for value in ['116602', '16/602', '']:
+                        body[4].text = value
+                        self.fast._ocr_lines.return_value = body + buttons
+                        self.assertEqual(self.fast.check(self.frame).action, 'pause_for_human')
+                self.fast._match_ocr.return_value = SimpleNamespace(text='战斗失败')
+                self.assertEqual(self.fast.quick_exploration_action(self.frame).scene, 'battle_result')
+                self.fast._match_ocr.return_value = None
+
+    def test_replay_is_not_a_new_difficulty_or_a_quick_exploration(self):
+        # 再次挑战弹窗只能取消，不能用「同意」重新启动无奖励的普通主线。
+        self.frame[493:531, 444:835] = 220
+        lines = [SimpleNamespace(text=text, box=[x-20, y-9, 40, 18], score=.99) for text, x, y in [
+            ('再次挑战任务', 638, 215), ('普通难度', 640, 277), ('取消', 538, 511),
+            ('同意', 739, 511), ('再次挑战时将沿用原主线任务的规则，完成后不会发放奖励。', 639, 359)]]
+        self.fast._ocr_lines = Mock(return_value=lines)
+        cancel = self.fast.check(self.frame)
+        self.assertEqual((cancel.fast_path_rule, cancel.action), ('explore_cancel_replay', 'click'))
+        self.assertAlmostEqual(cancel.x * 1.28, 538, delta=.1)
+        self.assertAlmostEqual(cancel.y * .72, 511, delta=.1)
+        self.fast._ocr_lines.return_value = lines[:-1]
+        self.assertEqual(self.fast.check(self.frame).action, 'wait')
+
+    def test_only_story_shelf_opened_after_completion_can_advance(self):
+        from unittest.mock import patch
+        # 置顶卡会改变位置。按真实编号从 7 到 8，禁止把相邻的 1 当作下一章。
+        cards = {7: (90, 830), 1: (204, 830), 8: (767, 830), 9: (880, 830)}
+        self.fast._ocr_lines = Mock(return_value=[
+            SimpleNamespace(text='可进行困难难度', box=[926, 639, 113, 19], score=.99),
+            SimpleNamespace(text='Ⅲ可进行极难难度', box=[1069, 639, 113, 19], score=.99)])
+        with patch('map_vision._packs', return_value={'story_selected': True}), \
+                patch('map_collection.pack_targets', return_value=cards), \
+                patch('map_shelf_vision.verified_packs', return_value=(cards, 7)):
+            self.assertIsNone(self.fast.check(self.frame))
+            d = self.fast.check(self.frame, previous_rule='explore_story_tab')
+            self.assertEqual((d.fast_path_rule, d.x, d.y), ('explore_next_pack', 767, 830))
+            # 有封面且无可挑战标签的第 8 章可以略过。缺失编号时不猜测，也不跨过未知的第 8 章。
+            self.fast._ocr_lines.return_value.pop(0)
+            self.assertEqual(self.fast.check(self.frame, previous_rule='explore_packs').x, 880)
+            del cards[8]
+            self.assertEqual(self.fast.check(self.frame, previous_rule='explore_packs').action, 'wait')
+            self.assertIsNone(self.fast.check(self.frame, previous_rule='explore_packs', allow_quick_explore=False))
+
+    def test_completed_story_guide_waits_for_the_real_exit(self):
+        # 第 634 步盖章时书页已展开，下一帧才显示书外的「前往游戏卡珍藏集」。
+        self.frame[120:610, 390:888] = 240
+        self.fast._ocr_lines = Mock(return_value=[
+            SimpleNamespace(text=t, score=.99) for t in ('指南', '主线探索', '困难', '完成', '极难', '可进行')
+        ])
+        self.assertEqual(self.fast.check(self.frame).action, 'wait')
+        self.frame[624:675, 953:1173] = 222
+        button = SimpleNamespace(text='前往游戏卡珍藏集', box=[984, 636, 155, 22], score=.99)
+        self.fast._match_ocr.side_effect = lambda img, labels, *args, **kw: button if '^前往游戏卡珍藏集$' in labels else None
+        d = self.fast.check(self.frame)
+        self.assertEqual((d.action, d.fast_path_rule), ('click', 'explore_guide'))
+        self.assertAlmostEqual(d.x * 1.28, 1061.5, delta=.1)
+        self.assertAlmostEqual(d.y * .72, 647, delta=.1)
+        self.fast._ocr_lines.return_value = []
+        self.assertIsNone(self.fast._exploration_guide(self.frame))
+
     def test_black_transition_and_dark_dungeon(self):
         self.frame.fill(8)
         self.assertTrue(is_black_transition_frame(self.frame))
@@ -58,6 +165,15 @@ class FastPathRulesTests(unittest.TestCase):
         self.assertEqual((wait.fast_path_rule, wait.action, wait.wait_sec), ('skip_fade', 'wait', 0.6))
         gray[230:480, 400:810] = [60, 85, 30]
         self.assertIsNone(self.fast.check(gray, after_skip_confirm=True))
+
+    def test_battle_transition_logo_does_not_repeat_previous_click(self):
+        # 深色画面还要匹配加载标志。亮起 HUD 后即使中央图案相似也不延长等待。
+        self.frame.fill(22)
+        self.fast._match_template.side_effect = lambda img, name, *args: name == 'UI_loading_black.png' or None
+        d = self.fast.check(self.frame)
+        self.assertEqual((d.fast_path_rule, d.action), ('loading_logo', 'wait'))
+        self.frame[100:280, 60:300] = 210
+        self.assertIsNone(self.fast.check(self.frame))
 
     def test_currency_blocks_skip_even_with_two_icons(self):
         # 极端混合画面里同时出现两个剧情图标与货币栏，仍需由模型确认场景。

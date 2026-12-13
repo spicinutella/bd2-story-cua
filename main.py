@@ -41,6 +41,7 @@ from deepseek_expert import DeepSeekExpertClient
 from fast_path import LocalOCRFastPath
 from gui_control import GUIControl
 from guardrails import (
+    EXPLORATION_BUTTONS,
     RunLogger,
     StuckGuardrail,
     is_ground_walk,
@@ -262,7 +263,7 @@ def verify_hud_click(decision, fast_path, bgr_img, tracker_observation, story_mo
         if reward is not None:
             return reward
         reason = "未确认奖励页或道具说明的返回操作"
-    elif re.search(r"快速探索|(?:点[击擊]?|按)[^，。]{0,6}自[动動][进進]行", text):
+    elif re.search(r"快速探索|[领領]取探索|[难難]度.{0,16}立刻前往|(?:点[击擊]?|按)[^，。]{0,6}自[动動][进進]行", text):
         # 模型想点快速探索时也要核对当前按钮，避免误按任务栏、消耗确认或取消自动进行。
         if story_mode == "skip" and auto_battle and not in_puzzle:
             explore = fast_path.quick_exploration_action(bgr_img)
@@ -537,7 +538,7 @@ def guard_map_features(decision: ActionDecision, config: CUAConfig) -> ActionDec
     x, y = decision.x, decision.y
     if not config.enable_field_chests and rule.startswith("field_chest_"):
         reason = "地图宝箱拾取已关闭，请继续主线"
-    elif not config.enable_quick_explore and rule in ("quick_explore", "explore_auto"):
+    elif not config.enable_quick_explore and (rule == "quick_explore" or rule in EXPLORATION_BUTTONS):
         reason = "快速探索已关闭，请按主线任务文字寻路"
     elif rule or decision.source not in ("local", "deepseek_expert") or x is None or y is None:
         return decision
@@ -836,7 +837,11 @@ def main() -> int:
             if not collector and stuck_state != "pause":
                 # 正在解谜时保留提示对话，避免 SKIP 盖掉“不是这个”等关键反馈。
                 t_fast = time.perf_counter()
+                # 等待帧保留开卡栏的意图，其他点击或人工接管立即使之失效。
+                previous_rule = next((item.get("fast_path_rule", "") for item in reversed(history)
+                                      if item["action"] != "wait"), "")
                 fast_decision = fast_path.check(bgr_img, story_mode="read" if in_puzzle_mode else config.story_mode,
+                                                previous_rule=previous_rule,
                                                 allow_field_interaction=not in_puzzle_mode,
                                                 allow_dialogue=not in_puzzle_mode,
                                                 allow_quick_explore=config.battle_mode == "auto",
@@ -1161,7 +1166,10 @@ def main() -> int:
                                         movie_previous, auto_battle=config.battle_mode == "auto")
 
             # 4. 重复点击同一点防死循环校验
-            technical_pause = False
+            # 加载中旧按钮还在画面上。先把重复候选变成等待，再统计真正要派发的点击。
+            if decision.fast_path_rule in EXPLORATION_BUTTONS:
+                decision = guard.pace_exploration(decision)
+            technical_pause = decision.fast_path_rule == "explore_timeout"
             battle_turn = fast_path.battle_button_turn(bgr_img, decision)
             # 收集走位在路线层已判定，卡住时会改为重新开图。主线需另验可行走场景。
             mini = None
@@ -1188,6 +1196,10 @@ def main() -> int:
                     # 连点护栏可能在最后一刻换成新的专家坐标，仍要经过相同的复核。
                     decision = verify_hud_click(decision, fast_path, bgr_img, tracker_observation, config.story_mode, puzzle_guard,
                                                 movie_previous, auto_battle=config.battle_mode == "auto")
+                    # 专家重判经本地 OCR 确认为同一按钮时也遵循相同等待窗口。
+                    if decision.fast_path_rule in EXPLORATION_BUTTONS:
+                        decision = guard.pace_exploration(decision)
+                        technical_pause = decision.fast_path_rule == "explore_timeout"
                 else:
                     # 同一按钮确实未推进时仍暂停；热修通过验证后可以在这一类技术暂停处接手。
                     target = decision.fast_path_rule or (f"TURN.{battle_turn} BATTLE" if battle_turn is not None else decision.scene)

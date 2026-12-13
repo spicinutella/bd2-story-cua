@@ -22,6 +22,7 @@ export CLANG_MODULE_CACHE_PATH="$ROOT/macOS/.build/ModuleCache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
 build=(swift build --package-path macOS)
+if [[ "${STORY_RELEASE_BUILD:-0}" == 1 ]]; then build+=(-c release); fi
 if [[ "${STORY_LOCAL_BUILD:-0}" == 1 ]]; then build+=(--disable-sandbox); fi
 "${build[@]}"
 SOURCE="$("${build[@]}" --show-bin-path)/$NAME"
@@ -41,8 +42,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>MAA Story</string>
     <key>CFBundleIconFile</key><string>Story.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.1</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>1.1.1</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSLocalNetworkUsageDescription</key><string>读取你指定的本地模型服务的模型列表。</string>
@@ -63,6 +64,7 @@ for locale in zh-Hans zh-Hant en; do
     mkdir -p "$folder"
     printf '"NSLocalNetworkUsageDescription" = "%s";\n' "$reason" > "$folder/InfoPlist.strings"
 done
+if [[ "${STORY_RELEASE_BUILD:-0}" == 1 ]]; then strip -S "$BINARY"; fi
 codesign --force --sign - "$BUNDLE"
 case "$MODE" in
     --build-only) echo "$BUNDLE" ;;

@@ -10,13 +10,71 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import main
 from config import ActionDecision, CUAConfig
 
 
 class TestOptimizationRouting(unittest.TestCase):
+    def test_auto_exploration_does_not_pause_during_loading(self):
+        # 第 326–329 步先显示旧按钮和转圈，然后同一槽位变成「战斗」。
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as mocks:
+            cfg = CUAConfig(runs_dir=Path(temp), enable_knowledge_base=False)
+            mocks.enter_context(patch("main.CUAConfig.from_env", return_value=cfg))
+            mocks.enter_context(patch("sys.argv", ["main", "--dry-run", "--max-steps", "4", "--no-expert"]))
+            mocks.enter_context(patch("main.time.sleep"))
+            mocks.enter_context(patch("main.notify_human"))
+            ctrl = mocks.enter_context(patch("main.PlayCoverGameController")).return_value
+            ctrl.connect.return_value = (True, "")
+            frame = Image.new("RGB", (1280, 720), "grey")
+            ctrl.capture.return_value = (frame, object(), frame.size)
+            fast = mocks.enter_context(patch("main.LocalOCRFastPath")).return_value
+            fast.check.side_effect = [
+                ActionDecision(source="fast_path", scene=scene, action="click", fast_path_rule=rule, x=837, y=919)
+                for scene, rule in [("quest_map", "explore_auto")] * 3 + [("battle_prep", "explore_battle")]
+            ]
+            fast.battle_button_turn.return_value = None
+            qwen = mocks.enter_context(patch("main.LocalQwenClient")).return_value
+            qwen.check_health.return_value = (True, "")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main.main(), 0)
+            rows = [json.loads(s) for s in next(Path(temp).glob("*/trace.jsonl")).read_text().splitlines()]
+            self.assertEqual([row["action"] for row in rows], ["click", "wait", "wait", "click"])
+            self.assertEqual(rows[-1]["fast_path_rule"], "explore_battle")
+            qwen.decide.assert_not_called()
+            ctrl.click_norm.assert_not_called()
+
+    def test_exploration_waits_for_spinner_retries_once_and_times_out(self):
+        # 用可控时间保证等待不受测试运行速度影响。动画或漏读不能无限延长等待。
+        guard = main.StuckGuardrail(CUAConfig(), clock=lambda: now)
+        frame = Image.new("RGB", (1280, 720))
+        ImageDraw.Draw(frame).rectangle((741, 151, 819, 165), fill="white")
+        spinner = frame.copy()
+        ImageDraw.Draw(spinner).arc((624, 264, 655, 295), 20, 240, fill="white", width=3)
+        auto = ActionDecision(scene="quest_map", source="fast_path", action="click", fast_path_rule="explore_auto",
+                              x=837, y=919)
+        for now, screen, expected in [(0, frame, "click"), (1, spinner, "wait"), (4.1, spinner, "wait"),
+                                      (5, frame, "click"), (10, frame, "wait"), (15, spinner, "pause_for_human")]:
+            guard.observe_frame(screen, "wait")
+            decision = guard.pace_exploration(auto)
+            self.assertEqual(decision.action, expected)
+            self.assertFalse(guard.check_repeated_click(decision))
+            self.assertFalse(guard.check_repeated_click(ActionDecision(action="wait")))
+        self.assertIn("点击 2 次", decision.pause_reason)
+        guard.reset()
+        guard.observe_frame(frame)
+        self.assertEqual(guard.pace_exploration(auto).action, "click")
+        # 真实标题变化、不同步骤的两个弹窗均应立刻放行。
+        changed = Image.new("RGB", frame.size)
+        ImageDraw.Draw(changed).rectangle((850, 151, 936, 165), fill="white")
+        guard.observe_frame(changed)
+        self.assertEqual(guard.pace_exploration(auto).action, "click")
+        for rule in ("explore_accept", "explore_go"):
+            popup = ActionDecision(scene="popup", action="click", source="fast_path", fast_path_rule=rule, x=554, y=735)
+            self.assertEqual(guard.pace_exploration(popup).action, "click")
+            self.assertEqual(guard.pace_exploration(popup).action, "wait")
+
     def test_battle_ocr_preempts_expert_and_discards_button_notes(self):
         # 第一帧即使已经触发停滞升级，也要用本地按钮。下一帧模拟专家在其他战斗界面给出临时坐标。
         with tempfile.TemporaryDirectory() as temp, ExitStack() as mocks:

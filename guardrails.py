@@ -105,6 +105,33 @@ def detect_puzzle_feedback_bubble(
 
 
 _WALK_GRACE_SEC = 15.0
+_EXPLORE_RETRY_SEC = 4.0
+_EXPLORE_TIMEOUT_SEC = 15.0
+# 这些按钮都有同帧文字核实。只对它们等待响应，不放宽普通模型坐标的限制。
+EXPLORATION_BUTTONS = {
+    "explore_auto": "自动进行", "explore_accept": "领取探索",
+    "explore_go": "立刻前往", "explore_guide": "前往游戏卡珍藏集",
+    "explore_cancel_replay": "取消再次挑战", "explore_packs": "打开游戏卡",
+    "explore_story_tab": "剧情游戏卡", "explore_next_pack": "下一章",
+}
+
+
+def _explore_feedback(frame):
+    """探索详情加载期间底部按钮仍然可见。只看中央转圈和任务标题，忽略立绘动画。"""
+    if frame is None:
+        return None, False
+    if frame.size != (1280, 720):
+        frame = frame.resize((1280, 720), Image.Resampling.BILINEAR)
+    # 右侧标题不含头像、任务图标或奖励数字。文字太少时不凭空认定换了任务。
+    title = np.asarray(frame.crop((727, 143, 1120, 173)).convert("L")) > 180
+    # 实机转圈半径约 15 像素。白弧要比内外侧都亮，避免把立绘里的白色当成加载。
+    tile = np.asarray(frame.crop((618, 258, 662, 302)).convert("RGB")).min(axis=2)
+    y, x = np.ogrid[:44, :44]
+    radius = np.hypot(x - 21.5, y - 21.5)
+    ring = tile[(radius >= 13) & (radius < 17)]
+    edge = max(tile[(radius >= 8) & (radius < 12)].mean(), tile[(radius >= 18) & (radius < 22)].mean())
+    loading = (ring > 190).sum() >= 24 and ring.mean() > edge + 22
+    return title if title.sum() >= 80 else None, loading
 
 
 def _minimap_geometry(minimap):
@@ -191,6 +218,7 @@ class StuckGuardrail:
         self.config = config
         self._clock = clock
         self._reset_walk()
+        self._reset_explore()
         self._prev_img: Optional[Image.Image] = None
         self.stuck_steps: int = 0
         # 仅记录最近若干次 click / long_press 的归一化坐标
@@ -199,6 +227,49 @@ class StuckGuardrail:
         )
         # 战斗和结算共用右下角槽位，只有实际识别出的按钮/回合变化才开始重新计数。
         self._last_battle_button: Optional[str] = None
+
+    def _reset_explore(self):
+        self._explore_rule = None
+        self._explore_since = self._explore_last = self._explore_title = None
+        self._explore_attempts = 0
+
+    def pace_exploration(self, decision: ActionDecision) -> ActionDecision:
+        """同一个探索按钮等待重读不算点击，切换到下个弹窗或任务时立刻响应。"""
+        rule = decision.fast_path_rule
+        if decision.source != "fast_path" or rule not in EXPLORATION_BUTTONS or decision.action != "click":
+            return decision
+        now = self._clock()
+        label = EXPLORATION_BUTTONS[rule]
+        if rule != self._explore_rule:
+            self._reset_explore()
+        title, loading = _explore_feedback(self._prev_img) if rule == "explore_auto" else (None, False)
+        old = self._explore_title
+        if (not loading and old is not None and title is not None
+                and (old ^ title).sum() > .45 * (old | title).sum()):
+            # 同一个右下按钮可以连续推进不同任务，任务标题确实改变才释放旧的点击历史。
+            self._reset_explore()
+            self._recent_clicks.clear()
+            self.stuck_steps = 0
+        if self._explore_since is None:
+            self._explore_rule = rule
+            self._explore_since = now
+        if self._explore_title is None:
+            self._explore_title = title
+        elapsed = now - self._explore_since
+        if elapsed >= _EXPLORE_TIMEOUT_SEC:
+            reason = f"「{label}」已等待 {elapsed:.0f} 秒，任务仍未推进（点击 {self._explore_attempts} 次），请检查网络或游戏画面"
+            return ActionDecision(scene=decision.scene, source="guardrail", action="pause_for_human",
+                                  fast_path_rule="explore_timeout", thought=reason, pause_reason=reason)
+        # 首次及时点击。转圈时只等待；未响应最多补点一次，且必须重新识别到按钮。
+        if (loading or self._explore_attempts >= 2
+                or self._explore_last is not None and now - self._explore_last < _EXPLORE_RETRY_SEC):
+            message = "探索加载中" if loading else f"等待「{label}」响应"
+            return ActionDecision(scene=decision.scene, source="fast_path", action="wait", wait_sec=.8,
+                                  confidence=.99, fast_path_rule=f"{rule}_wait",
+                                  thought=f"{message}，稍后复查任务和按钮（已等 {elapsed:.1f} 秒）")
+        self._explore_last = now
+        self._explore_attempts += 1
+        return decision
 
     def _reset_walk(self):
         # 单独记录地面动作。检查地图和原地等待不应重置走位失败的计时。
@@ -237,6 +308,7 @@ class StuckGuardrail:
         self._recent_clicks.clear()
         self._last_battle_button = None
         self._reset_walk()
+        self._reset_explore()
 
     def observe_frame(self, pil_img: Image.Image, last_action: str = "") -> Tuple[str, float]:
         """
@@ -294,6 +366,10 @@ class StuckGuardrail:
             return False
         if decision.x is None or decision.y is None:
             return False
+
+        # 奖励、战斗等新操作结束上一轮探索。单纯等待或漏读一帧不重置期限。
+        if decision.source != "fast_path" or decision.fast_path_rule not in EXPLORATION_BUTTONS:
+            self._reset_explore()
 
         if battle_turn is None and is_ground_walk(decision, minimap, in_puzzle):
             self._recent_clicks.clear()
