@@ -22,9 +22,9 @@ Official upstream PlayCover does **not** expose an automation bridge. Users on M
 
 ## 2. Adapting `controller.py` to Windows PC Client or Android (ADB)
 
-All VLM decisions use resolution-independent `[0, 1000]` normalized coordinates and only rely on four controller methods: `connect()`, `capture()`, `click_norm()`, `long_press_norm()`, `swipe_norm()`.
+All VLM decisions use resolution-independent `[0, 1000]` normalized coordinates and use controller methods such as `connect()`, `capture()`, `click_norm()`, `long_press_norm()`, `swipe_norm()`.
 
-Because `MaaFramework` (`maafw`) exposes an identical Python interface across controllers, an AI agent can adapt `controller.py` for non-Mac machines in ~20 lines:
+The following snippets are starting points for a port. Check the installed MaaFramework API, OCR binding, device selection, capture orientation and input scaling before testing. The released App uses PlayCover only.
 
 ### Option A: Android Emulator / Shizuku Phone (`AdbController`)
 
@@ -89,7 +89,7 @@ OMLX_MODEL=qwen2.5vl:7b
 OMLX_SEND_THINKING_KWARG=false
 ```
 
-> Pair smaller 7B–9B models with `DEEPSEEK_API_KEY` so `deepseek-flash` handles unfamiliar tutorials and complex puzzles automatically.
+> An expert is optional. Use one only if the player accepts the endpoint, screenshot sharing and any API costs.
 
 ### Preset 3: Pure Cloud OpenAI-Compatible VLM (No Local GPU Needed)
 
@@ -111,5 +111,5 @@ OMLX_SEND_THINKING_KWARG=false
 | `Direct IP access is not allowed` on local VLM | System HTTP proxy intercepted `127.0.0.1` | Already handled automatically (`is_local_url` sets `trust_env=False`). Make sure `OMLX_BASE_URL` uses `127.0.0.1` or `localhost`. |
 | HTTP 400/422 from Ollama / LM Studio / Cloud API | Server rejects `chat_template_kwargs` | Set `OMLX_SEND_THINKING_KWARG=false` in `.env` (vlm_client also auto-downgrades on first 400/422). |
 | PlayCover connects but screenshot is grey / black | Game window minimized, in another macOS Space, or behind Stage Manager | Bring the PlayCover window onto the active desktop and keep it unminimized. |
-| `本地 OCR 快路径未启用` | `MFABD2` is not installed or `MFABD2_ROOT` points elsewhere | Completely optional! Either set `MFABD2_ROOT=/path/to/MFABD2` in `.env`, or leave it disabled—the VLM handles battle & defeat detection directly. |
+| `本地 OCR 快路径未启用` | `MFABD2` is not installed or `MFABD2_ROOT` points elsewhere | Set `MFABD2_ROOT` to a complete installation for treasure hunting. Story mode can fall back to the vision model. |
 | Non-Simplified-Chinese BD2 client (EN / JP / TW) | Prompts & OCR keywords default to Simplified Chinese | Update `expected=[...]` in `fast_path.py` (e.g. `"AUTO BATTLE"`, `"DEFEAT"`) and adjust quest-bar text hints in `vlm_client.py` (`build_local_system_prompt`). |

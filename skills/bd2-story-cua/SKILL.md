@@ -1,109 +1,70 @@
 ---
 name: bd2-story-cua
 description: >-
-  Deploy, configure, adapt, and run the Brown Dust 2 (棕色尘埃2) Vision-LLM
-  Hybrid Computer-Use Agent (BD2 Story CUA) tailored to the user's computer
-  hardware and game platform. Use when the user asks to set up, deploy, run,
-  or troubleshoot AI-driven main-story auto-progression, puzzle solving, or
-  PlayCover/MaaFramework CUA automation for Brown Dust 2.
+  Help deploy, configure, verify or troubleshoot MAA Story (BD2 Story CUA),
+  the macOS app and Python assistant for Brown Dust 2 (棕色尘埃2) story
+  progression and treasure hunting. Use for PlayCover MaaTools, MFABD2,
+  vision model setup, dry-run calibration, deployment and platform questions.
 ---
 
-# BD2 Story CUA — Cross-Machine Deployment & Operations Skill
+# MAA Story deployment
 
-This skill guides an AI agent to inspect its owner's hardware and game setup, pick the optimal Vision-Language Model (VLM) backend and MaaFramework controller, configure `.env` safely, and verify the agent before sending live clicks to **Brown Dust 2 (棕色尘埃2)**.
+Work in the user's language. Treat setup as a check-only task unless the user also requests gameplay. Never start a second controller against the same game.
 
-> **Upstream Credits**: This project builds on [MaaFramework](https://github.com/MaaXYZ/MaaFramework), reuses the embedded Python runtime and local PaddleOCR models from [MFABD2 (`sunyink/MFABD2`)](https://github.com/sunyink/MFABD2), and connects natively on Apple Silicon Macs via the MaaTools edition of PlayCover ([`hguandl/PlayCover`](https://github.com/hguandl/PlayCover)).
+## 1. Locate the project and probe first
 
-## Step 1: Probe the Owner's Hardware & Environment
+A separately installed Skill contains instructions and a detector. The App also needs the [full project](https://github.com/spicinutella/bd2-story-cua/releases/latest). Look for `main.py`, `gui_control.py`, `config.py` and `tests/` together. If the user needs a copy, use the release ZIP named `MAA-Story-…-macOS-arm64.zip` in a fresh writable directory. Keep the entire folder. GitHub's automatic source archives require a local build.
 
-Run the zero-dependency environment detector first:
+From the trusted project root run this standard-library detector before configuring anything.
 
 ```bash
 python3 skills/bd2-story-cua/scripts/detect_env.py
 ```
 
-Inspect the JSON output to determine:
-1. **OS & Silicon**: Apple Silicon Mac (`is_apple_silicon: true`) vs Windows vs Linux.
-2. **Memory / VRAM**: `ram_gb` and `nvidia_gpus`.
-3. **Running local OpenAI-compatible VLM servers**: `oMLX` (`:1109`), `Ollama` (`:11434`), `LM Studio` (`:1234`), or `vLLM` (`:8000`) and their loaded `models`.
-4. **Game automation runtime**: existing `MFABD2` path (embedded Python + PaddleOCR models) and `PlayCover.app` / port `127.0.0.1:1717`.
+If only the Skill is present, run its own `scripts/detect_env.py` and locate the full project before proceeding. Do not assume the Skill installation directory is the project root. If Python is missing, report that prerequisite. Summarize available and missing components without dumping paths, keys or the raw environment.
 
-## Step 2: Select Deployment Profile Based on Hardware
+- Check macOS 14+, Apple Silicon and the MaaTools edition of [PlayCover](https://github.com/hguandl/PlayCover). Check the game window's actual address. The probe only checks port 1717. Keep the game visible, in Simplified Chinese, with tap-to-move enabled. The App's interface language can differ.
+- Windows, Linux and Android require controller development. Report the gap and consult the [adaptation guide](references/adaptation-guide.md) for porting requests. Do not declare support based on a successful GPU or model probe.
+- Inspect `python_runtimes`, `game_environment` and `local_vlm_servers`. Check custom paths and project `.venv` separately. Model lists and memory tiers are hints. Confirm image input and JSON output during calibration.
 
-Present a concise recommendation to the user and confirm before installing packages or writing `.env`.
+## 2. Select a runtime and a model
 
-### A. VLM Backend Selection
+Explain the proposed setup and resolve any missing authorization before installing dependencies, changing configuration or sending screenshots to a service. Preserve existing `.env`, model choices, `runs/atlas/` and learned guides. Never print secrets, request a key in chat, commit a private file or change global Python packages.
 
-| Owner Hardware | Primary VLM (`OMLX_*`) | Cloud Expert (`DEEPSEEK_*`) | Key `.env` Flags |
-| :--- | :--- | :--- | :--- |
-| **Apple Silicon ≥ 32 GB RAM** | Local **oMLX** + 30B–35B MoE 4-bit VLM (e.g. `Qwen4-35B-A3B` / `Qwen3-VL-30B`) | Optional DeepSeek Flash (for rare tutorials/guides; `--no-expert` also works offline) | `OMLX_SEND_THINKING_KWARG=true` |
-| **Apple Silicon 16–24 GB RAM** | Local **oMLX** / **Ollama** + 7B–9B VLM (e.g. `qwen2.5vl:7b`, `qwen3-vl:8b`) | **Recommended** (DeepSeek Flash handles tricky puzzles & one-off UI) | `OMLX_SEND_THINKING_KWARG=false` (Ollama) |
-| **NVIDIA GPU ≥ 16 GB VRAM** | Local **vLLM** / **Ollama** / **LM Studio** (8B–32B VLM) | Optional | `OMLX_SEND_THINKING_KWARG=false` unless vLLM supports it |
-| **Low RAM / No GPU** | Cloud OpenAI-compatible VLM (OpenRouter, DashScope Qwen-VL, SiliconFlow, DeepSeek, etc.) | Optional (or same provider) | `OMLX_BASE_URL=https://...`, `OMLX_SEND_THINKING_KWARG=false` |
+1. Prefer a working [MFABD2](https://github.com/sunyink/MFABD2) Python with `requests`, `PIL`, `numpy` and `maa`. The App can use `BD2_CUA_PYTHON` and `MFABD2_ROOT` in the project's `.env`. Verify the interpreter under Settings → Project & Connections. Treasure hunting needs local OCR and template resources.
+2. For story mode without MFABD2, use a project virtual environment. Reuse an existing environment when suitable. For a fresh one run the following.
 
-> **Proxy note**: `vlm_client.py` automatically disables system proxies (`trust_env=False`) for localhost URLs (`127.0.0.1`/`localhost`) and inherits system proxies (`trust_env=True`) for remote HTTPS endpoints.
-
-### B. Game Controller Selection
-
-- **Apple Silicon Mac (Out of the Box)**: Use [hguandl/PlayCover](https://github.com/hguandl/PlayCover) (MAA / MaaTools fork) with `MaaTools` enabled on `com.neowizgames.game.browndust2ios` (`127.0.0.1:1717`). See [references/adaptation-guide.md](./references/adaptation-guide.md) for the exact PlayCover bypass checklist.
-- **Windows PC Client / Android Emulator / Android Phone**: Because the entire VLM pipeline operates in resolution-independent `[0, 1000]` normalized coordinates, adapt `controller.py` to MaaFramework's `Win32Controller` or `AdbController` following [references/adaptation-guide.md](./references/adaptation-guide.md).
-
-## Step 3: Set Up Python Runtime & Configuration
-
-1. **Choose Python interpreter**:
-   - If `MFABD2` is installed (`has_embedded_python: true`), reuse its embedded Python (`<MFABD2_ROOT>/python/bin/python3`) so `maafw` and local PaddleOCR models work out of the box with zero extra setup.
-   - Otherwise, create a virtual environment and install dependencies:
-     ```bash
-     python3 -m venv .venv
-     .venv/bin/python3 -m pip install -r requirements.txt maafw
-     ```
-2. **Create `.env` from `.env.example`**:
-   - Copy `.env.example` to `.env` and fill in `OMLX_BASE_URL`, `OMLX_MODEL`, `OMLX_API_KEY`, `PLAYCOVER_ADDRESS` (matching the `[127.0.0.1:PORT]` suffix in PlayCover's title bar), and optionally `DEEPSEEK_API_KEY` and `MFABD2_ROOT`.
-   - **Never commit `.env`** and never hardcode machine-specific paths into Python files.
-3. **In-game prerequisites** (confirm with user):
-   - Set Brown Dust 2 language to **Simplified Chinese (简体中文)** (or localize prompts/OCR keywords in `vlm_client.py` / `fast_path.py` per the adaptation guide).
-   - Enable **Touch / Tap-to-Move (点击地面移动)** in BD2 field controls.
-   - Keep the game window visible on screen (on macOS, do **not** minimize it or hide it behind Stage Manager, or MaaTools screenshots will turn grey).
-
-## Step 4: Mandatory 3-Stage Verification Before Live Control
-
-Always verify in order before letting the agent click the live game:
-
-1. **Unit tests (offline safety & parser check)**:
    ```bash
-   <PYTHON_BIN> -m unittest discover -s tests -v
+   python3 -m venv .venv
+   .venv/bin/python3 -m pip install -r requirements.txt maafw
    ```
-2. **3-way connectivity self-check (Primary VLM + Optional DeepSeek Expert + PlayCover capture)**:
-   ```bash
-   <PYTHON_BIN> main.py --check
-   ```
-   Confirm all active checks report `✅` and a valid capture resolution (e.g. `1280x720` or `1920x1080`).
-3. **Dry-run crosshair calibration (zero live clicks)**:
-   ```bash
-   <PYTHON_BIN> main.py --dry-run --max-steps 3
-   ```
-   Open `runs/<latest_timestamp>/step_001.jpg` and inspect the crosshair overlay (red = local VLM, blue = cloud expert, green = OCR fast path) to confirm coordinates land dead-center on the intended UI target.
 
-## Step 5: Live Run & Safe Operating Modes
+3. Prefer a running loopback vision model. Common base URLs are oMLX `http://127.0.0.1:1109/v1`, Ollama `http://127.0.0.1:11434/v1`, LM Studio `http://127.0.0.1:1234/v1` and vLLM `http://127.0.0.1:8000/v1`. Use the actual model ID. Consider a smaller quantized model if memory is tight. Disable `OMLX_SEND_THINKING_KWARG` when unsupported.
+4. App users can open Models & API (⇧⌘M) → Primary model → Local model, load the list, select a vision model and save. For a compatible API, have the user enter secrets locally in the App. The App uses Keychain and does not write these choices back to `.env`. For Project settings or CLI use `.env.example` as a reference. Create `.env` only if absent. Set `OMLX_BASE_URL`, `OMLX_MODEL`, and if needed `PLAYCOVER_ADDRESS` and `PLAYCOVER_BUNDLE_ID`. Avoid placeholder keys.
+5. Leave the expert off for initial local checks. A remote primary can still receive screenshots with `--no-expert`. If requested, configure the project DeepSeek expert or a separate compatible vision endpoint with `EXPERT_PROVIDER=openai` and its own `EXPERT_BASE_URL`, `EXPERT_MODEL` and `EXPERT_API_KEY`. Story and hunt expert toggles are independent. Custom experts and hunts do not use web search.
 
-Start with a bounded step budget on the first live test, then remove `--max-steps` once stable:
+## 3. Verify without game input
+
+Use the same interpreter, game connection, model and expert policy intended for gameplay. Ensure other controllers are idle. If the App is configured through Keychain, validate through **Check Only / 仅检查** (⇧⌘K). It runs unit tests, connectivity checks and a three-step simulation. Inspect the annotated actions in Step History. Never substitute CLI results for different App settings.
+
+For a prebuilt App use `open dist/MAAStory.app`. For source builds with a suitable Swift toolchain use `./script/build_and_run.sh --build-only` first. Do not replace an App in use. Run `swift test --package-path macOS` for Swift changes. Do not disable macOS security controls.
+
+For CLI or Project settings, assign the verified Python executable to `PY` in the shell and run these checks in order. The example assumes a local primary and disabled expert. If the user enabled an expert, match that selection in both model checks. Include the same hunt scope and profile when testing a hunt.
 
 ```bash
-# First live test (15 steps, skip story, auto-battle mobs)
-<PYTHON_BIN> main.py --max-steps 15
-
-# Full hands-free run (Ctrl+C to stop safely anytime)
-<PYTHON_BIN> main.py
-
-# Pure local / zero cloud API cost
-<PYTHON_BIN> main.py --no-expert
-
-# Story-reader mode (advance dialogue without clicking SKIP) + pause before battles
-<PYTHON_BIN> main.py --story-mode read --battle-mode pause
+"$PY" -m unittest discover -s tests -v
+"$PY" main.py --check --no-expert
+"$PY" main.py --dry-run --max-steps 3 --no-expert
 ```
 
-## Guardrails & Troubleshooting
+- Stop on failure. Confirm active services, capture dimensions and three simulated steps in the new `runs/<timestamp>/trace.jsonl`. Note skipped replay tests separately.
+- Open the corresponding `step_*.jpg` files. Check that the crosshairs match the intended controls and swipe endpoints. Red indicates the primary, blue the expert, green fast recognition and orange a guardrail. All waits, repeated-target pauses, grey captures or missing action images are inconclusive even with exit code zero. Ask the player to bring up a clear quest target if needed and repeat Check Only.
+- Report what is ready, missing or unverified, and how to reopen the App. Stop here for deployment. **Start Story, Auto Hunt, Scan All and Rescan send real game input after checks.** The separate `run_cua.command` launcher also starts gameplay by default.
 
-- **Built-in Financial Safety**: Any `shop_or_gacha` screen (shop, draw, diamond spend, dismantle) is hard-blocked to `pause_for_human` in `parse_decision_json()`. Never weaken `DANGEROUS_SCENES`.
-- **When paused for human takeover**: The script saves `runs/latest_help.png` and `runs/latest_help.json` and triggers a macOS notification. Inspect those two files to diagnose stuck states immediately.
-- For Windows/ADB controller adaptation, Ollama/OpenRouter presets, and custom prompt tuning, read [references/adaptation-guide.md](./references/adaptation-guide.md).
+## 4. Only for requested gameplay
+
+After successful verification and visual inspection, start with a bounded budget such as 15 steps. The App defaults to 15, the CLI defaults to unlimited. For a local CLI story run use `"$PY" main.py --no-expert --max-steps 15`. For reading with manual battles add `--story-mode read --battle-mode pause`. Match the verified configuration.
+
+In the App use ⌃P to pause or resume and ⌘. to stop. Wait for the takeover state before acting. Terminal runs stay in their own terminal. Respect intentional stops and human decisions on defeat, spending, draws and other sensitive screens. Never weaken safeguards. Follow the project's AGENTS.md for hotfix handoffs only when a gameplay run is active.
+
+For a stuck run inspect the latest step, pause reason and local help files. Do not publish logs, screenshots or player data. For atlas migration back up the entire profile folder under `runs/atlas/`.
